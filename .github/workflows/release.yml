@@ -1,0 +1,81 @@
+name: Publish v1.1.0 release
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/release.yml'
+      - 'docs/RELEASE_NOTES_v1.1.0.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      ASSET: VoiceIME-win-x64-v1.1.0.zip
+      ASSET_URL: https://aka.doubaocdn.com/s/PcAoTVSXup
+      ASSET_MD5: 10a0c85839864296d83a8278576414b2
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch screenshots into assets/screenshots
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p assets/screenshots
+          curl -fsSL --retry 3 --retry-delay 3 -o assets/screenshots/idle.png "https://aka.doubaocdn.com/s/scrLxSroo5"
+          curl -fsSL --retry 3 --retry-delay 3 -o assets/screenshots/point-click.png "https://aka.doubaocdn.com/s/P2vUInJYu7"
+          curl -fsSL --retry 3 --retry-delay 3 -o assets/screenshots/continuous.png "https://aka.doubaocdn.com/s/VbVUwDUDHn"
+          ls -l assets/screenshots
+
+      - name: Commit screenshots to main
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          if [ ! -f assets/screenshots/idle.png ]; then echo "no screenshots fetched, skip"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/screenshots
+          if git diff --cached --quiet; then
+            echo "screenshots already committed"
+          else
+            git commit -m "docs: add README screenshots to assets/screenshots"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+
+      - name: Download installer and verify MD5
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-delay 5 -o "$ASSET" "$ASSET_URL"
+          ls -l "$ASSET"
+          echo "$ASSET_MD5  $ASSET" | md5sum -c -
+
+      - name: Create release and upload asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view v1.1.0 >/dev/null 2>&1; then
+            gh release create v1.1.0 --title "VoiceIME v1.1.0 — 点一下就能一直说" --notes-file docs/RELEASE_NOTES_v1.1.0.md --target main
+          fi
+          gh release upload v1.1.0 "$ASSET" --clobber
+
+      - name: Set repository topics
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -sS -o /tmp/topics.json -w "HTTP %{http_code}\n" -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/topics" \
+            -d '{"names":["windows","voice-input","speech-to-text","voice-typing","input-method","ime","rime","sherpa-onnx","asr","cpp","cpp17","offline","privacy","desktop-app","win32","chinese"]}'
+          cat /tmp/topics.json
+          grep -q '"names"' /tmp/topics.json
