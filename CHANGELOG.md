@@ -2,6 +2,29 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v2.0.0] - 2026-12-22 — 全自研里程碑
+
+从 v2 起 VoiceIME **不再寄宿 Nova / Rime**，输入法本体完全自研。
+
+### 新增
+- 自研 Windows TSF 文本服务 `VoiceIME-IME.dll`（ITfKeyEventSink / ITfComposition / 自绘圆角候选窗 / 点选与滚轮翻页）
+- 自研 C++17 拼音引擎：DP 整句解码（beam=24）、前缀分桶、用户词自学习（`%APPDATA%\VoiceIME\user_dict.tsv`）
+- 自研词典 `dictionary.bin`（VDICT02，7.25 MB · 357,813 词条 · 409 音节），数据来自 jieba / phrase_pinyin / pypinyin（均 MIT）
+- `VoiceIME-IME-Setup.exe`：`register` / `unregister` / `activate` 三个子命令
+- `VoiceIME-IME-Selftest.exe`：引擎 25 项自检
+- 完整键位：空格选首选 / 1-9 选词 / ←→·PgUp·PgDn 翻页 / Enter 原样上屏 / Esc 取消 / Backspace 退格 / 单击 Shift 中英切换
+- 中文标点映射；组合中按标点 = 首选 + 中文标点
+- 无候选时按空格/Enter 原样上屏
+- v2 版 `install / uninstall / backup / restore` 脚本（TSF 注册 + 语言列表 TIP 管理 + 用户词库备份恢复）
+- `docs/ARCHITECTURE-v2.md`
+
+### 变更
+- 安装路径不变（`%LOCALAPPDATA%\Programs\VoiceIME`），语音条 `VoiceIME.exe` 作为可选组件继续随完整包分发
+- 系统输入法列表中显示为「VoiceIME 自研拼音」
+
+### 已知限制
+- 仅全拼；无模糊音 / 双拼 / 语言模型重排
+
 ## [v1.1.0] - 2026-12-22
 
 ### 新增
