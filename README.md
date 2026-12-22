@@ -186,7 +186,7 @@ VoiceIME/
 ├─ scripts/make_release.sh   # 组装发布包
 ├─ docs/                     # FAQ / BUILD / ROADMAP / Release Notes
 ├─ assets/                   # banner.svg / architecture.svg / screenshots/
-└─ .github/                  # Issue / PR 模板 / Release 工作流
+└─ .github/                  # Issue / PR 模板
 ```
 
 发布包（zip）里的目录：`VoiceIME\`（exe + dll + 模型 + 自检音频）、`Nova-1.0.6.2-installer.exe`、上面那些脚本。
