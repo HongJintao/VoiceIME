@@ -11,10 +11,12 @@
   [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](#)
   [![100% 本地离线](https://img.shields.io/badge/100%25-本地离线-2ea44f)](#)
   [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+  [![Release](https://img.shields.io/github/v/release/HongJintao/VoiceIME?style=flat-square&color=2ea44f)](https://github.com/HongJintao/VoiceIME/releases)
+  [![Downloads](https://img.shields.io/github/downloads/HongJintao/VoiceIME/total?style=flat-square)](https://github.com/HongJintao/VoiceIME/releases)
   [![sherpa-onnx](https://img.shields.io/badge/ASR-sherpa--onnx-ff6f00)](https://github.com/k2-fsa/sherpa-onnx)
   [![GitHub stars](https://img.shields.io/github/stars/HongJintao/VoiceIME?style=social)](https://github.com/HongJintao/VoiceIME/stargazers)
 
-  **[⬇️ 下载 v1.1.0 完整包（约 300 MB）](https://aka.doubaocdn.com/s/PcAoTVSXup)** · [源码构建](docs/BUILD.md) · [FAQ](docs/FAQ.md) · [English](README.en.md)
+  **[⬇️ 下载 v1.1.0 完整包（约 300 MB）](https://github.com/HongJintao/VoiceIME/releases/download/v1.1.0/VoiceIME-win-x64-v1.1.0.zip)** · [Releases](https://github.com/HongJintao/VoiceIME/releases) · [源码构建](docs/BUILD.md) · [FAQ](docs/FAQ.md) · [English](README.en.md)
 
 </div>
 
@@ -34,7 +36,7 @@
 
 | 待机（顶部置顶） | 点按说话（实时预览） | 持续监听（停顿自动上屏） |
 |:---:|:---:|:---:|
-| ![待机](https://aka.doubaocdn.com/s/scrLxSroo5) | ![点按说话](https://aka.doubaocdn.com/s/P2vUInJYu7) | ![持续监听](https://aka.doubaocdn.com/s/VbVUwDUDHn) |
+| ![待机](assets/screenshots/idle.png) | ![点按说话](assets/screenshots/point-click.png) | ![持续监听](assets/screenshots/continuous.png) |
 
 ## 它能解决什么？
 
@@ -81,7 +83,7 @@
 
 **环境**：Windows 10 / 11 x64，有麦克风；建议 8 GB 内存、2 核以上 CPU。
 
-1. 下载 [VoiceIME-win-x64-v1.1.0.zip](https://aka.doubaocdn.com/s/PcAoTVSXup)
+1. 从 [GitHub Releases](https://github.com/HongJintao/VoiceIME/releases) 下载 [VoiceIME-win-x64-v1.1.0.zip](https://github.com/HongJintao/VoiceIME/releases/download/v1.1.0/VoiceIME-win-x64-v1.1.0.zip)
    - 大小 302,903,549 字节（约 300 MB），MD5：`10a0c85839864296d83a8278576414b2`
 2. **完整解压**到任意目录（不要只把 `VoiceIME.exe` 拖出来，模型和 DLL 要一起）。
 3. 双击 `install.bat`，UAC 点「是」；跟着 Nova 星语向导装完（推荐「全拼」）。
@@ -177,14 +179,14 @@ VoiceIME/
 ├─ README.md / README.en.md / LICENSE / CHANGELOG.md
 ├─ install.bat|ps1  uninstall.bat|ps1  backup.bat|ps1  restore.bat|ps1
 ├─ 安装说明（先读我）.txt
-├─ VoiceIME/                 # 语音条默认配置（二进制与模型见发布包）
+├─ VoiceIME/                 # 语音条默认配置（二进制与模型见 Release 发布包）
 │  ├─ config.ini / hotwords.txt / selftest.bat
 ├─ src/                      # 单文件 C++17 源码 + 资源 + 构建脚本
 │  ├─ voiceime.cpp / voiceime.rc / build.sh / make_icon.py
 ├─ scripts/make_release.sh   # 组装发布包
-├─ docs/                     # FAQ / BUILD / ROADMAP
-├─ assets/                   # banner.svg / architecture.svg
-└─ .github/                  # Issue / PR 模板
+├─ docs/                     # FAQ / BUILD / ROADMAP / Release Notes
+├─ assets/                   # banner.svg / architecture.svg / screenshots/
+└─ .github/                  # Issue / PR 模板 / Release 工作流
 ```
 
 发布包（zip）里的目录：`VoiceIME\`（exe + dll + 模型 + 自检音频）、`Nova-1.0.6.2-installer.exe`、上面那些脚本。
