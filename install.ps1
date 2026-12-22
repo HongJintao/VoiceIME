@@ -41,6 +41,10 @@ foreach ($f in @('VoiceIME-IME.dll','VoiceIME-IME-Setup.exe','VoiceIME-IME-Selft
     }
 }
 Copy-Item (Join-Path $root 'dict\dictionary.bin') (Join-Path $dst 'dict\dictionary.bin') -Force
+# 上下文语言模型 bigram（可选，但普通版会带；旧版升级时一并覆盖）
+$bg = Join-Path $root 'dict\bigram.bin'
+if (Test-Path $bg) { Copy-Item $bg (Join-Path $dst 'dict\bigram.bin') -Force }
+# 清理旧版遗留的 bigram 残留不需要；dictionary.bin 与 bigram.bin 词 id 必须同版本，一起覆盖
 # 语音条（完整包内为 VoiceIME\ 子目录）：程序、模型、DLL 拷进 $dst；已有 config.ini / hotwords.txt 不覆盖
 $voiceDir = Join-Path $root 'VoiceIME'
 if (Test-Path (Join-Path $voiceDir 'VoiceIME.exe')) {

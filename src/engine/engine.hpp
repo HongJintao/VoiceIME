@@ -31,6 +31,7 @@ struct EngineSettings {
     uint32_t fuzzyMask = 0;   // 0 = 关闭模糊音
     bool abbrev = true;       // 简拼：nh -> 你好
     bool prefix = true;       // 渐进：未打完整音节 / 只打前缀也出候选
+    bool lm = true;           // 上下文语言模型（词 bigram），需已加载 bigram.bin
     int maxCands = 60;
 };
 
@@ -42,6 +43,11 @@ public:
     // dict_path: dictionary.bin（UTF-8 路径）；user_path: 用户词库 TSV（可为空串=不持久化）
     bool Load(const std::string& dict_path, const std::string& user_path = "");
     bool SaveUser();
+
+    // 上下文语言模型：bigram.bin（词 id 与 dictionary.bin 一一对应）。可在 Load() 之后调用。
+    bool LoadBigram(const std::string& path);
+    bool hasBigram() const;
+    size_t bigramEntries() const;   // bigram 条目数（未加载=0）
 
     // 运行期修改设置：已加载词典时立即重建索引并刷新当前候选
     void SetSettings(const EngineSettings& s);

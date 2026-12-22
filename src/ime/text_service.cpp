@@ -1,6 +1,7 @@
 // VoiceIME 自研 TSF 文本服务实现
 #include "text_service.h"
 #include "guids.h"
+#include <oleauto.h>    // SysAllocString
 #include <algorithm>
 #include <cstdio>
 
@@ -8,7 +9,71 @@ namespace voiceime {
 
 HINSTANCE g_imeModule = nullptr;
 
-static TextService* g_service = nullptr;  // 供候选窗点击回调（同一线程）
+static TextService* g_service = nullptr;  // 供候选窗 / 触摸键盘回调（同一线程）
+
+// ---------- 触摸键盘（InputPane）事件接收器 ----------
+struct InputPaneHandler final : public IFrameworkInputPaneHandler {
+    LONG ref_ = 1;
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IFrameworkInputPaneHandler_)) {
+            *ppv = static_cast<IFrameworkInputPaneHandler*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return (ULONG)InterlockedIncrement(&ref_); }
+    STDMETHODIMP_(ULONG) Release() override {
+        LONG r = InterlockedDecrement(&ref_);
+        if (r == 0) delete this;
+        return (ULONG)r;
+    }
+    STDMETHODIMP Showing(RECT* rc, WINBOOL /*ensureFocusedInView*/) override {
+        if (g_service) g_service->OnKeyboardChanged(true, rc);
+        return S_OK;
+    }
+    STDMETHODIMP Hiding(WINBOOL /*ensureFocusedInView*/) override {
+        if (g_service) g_service->OnKeyboardChanged(false, nullptr);
+        return S_OK;
+    }
+};
+
+// VK_PACKET（触摸键盘 / SendInput KEYEVENTF_UNICODE）里取出 Unicode 字符：
+// 微软 IME 要求文档的标准姿势：GetKeyboardState + ToUnicode(VK_PACKET, 0, ...)
+static bool DecodePacketChar(WPARAM wParam, LPARAM lParam, wchar_t* out) {
+    if (LOWORD(wParam) != VK_PACKET) return false;
+    BYTE ks[256];
+    if (GetKeyboardState(ks)) {
+        wchar_t wch = 0;
+        if (ToUnicode(VK_PACKET, 0, ks, &wch, 1, 0) == 1) { *out = wch; return true; }
+    }
+    wchar_t c = (wchar_t)(lParam & 0xFFFF);   // 兜底：lParam 低 16 位即字符
+    if (c != 0) { *out = c; return true; }
+    return false;
+}
+
+static bool IsCnPunct(wchar_t c) {
+    switch (c) {
+    case 0xFF0C: case 0x3002: case 0x3001: case 0xFF1F: case 0xFF01: case 0xFF1B: case 0xFF1A:
+    case 0x201C: case 0x201D: case 0x2018: case 0x2019: case 0xFF08: case 0xFF09:
+    case 0x3010: case 0x3011: case 0x300A: case 0x300B: case 0x300C: case 0x300D:
+    case 0x2014: case 0x2026: case 0xFF5E: case 0x00B7:
+        return true;
+    default: return false;
+    }
+}
+
+// 触摸键盘中文模式下直接发来的半角标点 -> 全角；已是全角中文标点原样返回；其它返回 0
+static wchar_t TouchPunct(wchar_t c) {
+    switch (c) {
+    case ',': return 0xFF0C; case '.': return 0x3002; case '?': return 0xFF1F; case '!': return 0xFF01;
+    case ':': return 0xFF1A; case ';': return 0xFF1B; case '(': return 0xFF08; case ')': return 0xFF09;
+    case '~': return 0xFF5E; case '`': return 0x00B7;
+    default: return IsCnPunct(c) ? c : 0;
+    }
+}
 
 // ---------- 简单的同步编辑会话 ----------
 class CEditSession final : public ITfEditSession {
@@ -71,6 +136,12 @@ STDMETHODIMP TextService::QueryInterface(REFIID riid, void** ppv) {
         *ppv = static_cast<ITfKeyEventSink*>(this);
     } else if (IsEqualIID(riid, IID_ITfCompositionSink)) {
         *ppv = static_cast<ITfCompositionSink*>(this);
+    } else if (IsEqualIID(riid, IID_ITfFunctionProvider)) {
+        *ppv = static_cast<ITfFunctionProvider*>(this);
+    } else if (IsEqualIID(riid, IID_ITfFunction)) {
+        *ppv = static_cast<ITfFunction*>(this);
+    } else if (IsEqualGUID(riid, IID_ITfFnGetPreferredTouchKeyboardLayout_)) {
+        *ppv = static_cast<ITfFnGetPreferredTouchKeyboardLayout*>(this);
     } else {
         *ppv = nullptr;
         return E_NOINTERFACE;
@@ -102,6 +173,13 @@ STDMETHODIMP TextService::Activate(ITfThreadMgr* ptim, TfClientId tid) {
         km->AdviseKeyEventSink(tid_, static_cast<ITfKeyEventSink*>(this), TRUE);
         km->Release();
     }
+    // 注册 ITfFunctionProvider：触摸键盘靠它拿到 ITfFnGetPreferredTouchKeyboardLayout
+    ITfSourceSingle* ss = nullptr;
+    if (SUCCEEDED(tm_->QueryInterface(IID_ITfSourceSingle, (void**)&ss)) && ss) {
+        HRESULT hrFn = ss->AdviseSingleSink(tid_, IID_ITfFunctionProvider, static_cast<ITfFunctionProvider*>(this));
+        LogLine(SUCCEEDED(hrFn) ? "AdviseSingleSink(ITfFunctionProvider) ok" : "AdviseSingleSink(ITfFunctionProvider) FAIL");
+        ss->Release();
+    }
     CandidateWindow::SetClickHandler([](int idx) { if (g_service) g_service->OnCandidateClick(idx); });
     CandidateWindow::SetWheelHandler([](int dir) { if (g_service) g_service->OnWheel(dir); });
     activated_ = true;
@@ -119,6 +197,11 @@ STDMETHODIMP TextService::Deactivate() {
             km->UnadviseKeyEventSink(tid_);
             km->Release();
         }
+        ITfSourceSingle* ss = nullptr;
+        if (SUCCEEDED(tm_->QueryInterface(IID_ITfSourceSingle, (void**)&ss)) && ss) {
+            ss->UnadviseSingleSink(tid_, IID_ITfFunctionProvider);
+            ss->Release();
+        }
         if (tmSource_) {
             if (tmSinkCookie_ != TF_INVALID_COOKIE) {
                 tmSource_->UnadviseSink(tmSinkCookie_);
@@ -130,6 +213,16 @@ STDMETHODIMP TextService::Deactivate() {
         tm_->Release();
         tm_ = nullptr;
     }
+    if (inputPane_) {
+        IFrameworkInputPane* pane = static_cast<IFrameworkInputPane*>(inputPane_);
+        if (paneCookie_) { pane->Unadvise(paneCookie_); paneCookie_ = 0; }
+        pane->Release();
+        inputPane_ = nullptr;
+        paneHwnd_ = nullptr;
+    }
+    if (paneHandler_) { paneHandler_->Release(); paneHandler_ = nullptr; }
+    kbVisible_ = false;
+    CandidateWindow::SetKeyboardRect(false, kbRect_);
     if (ctx_) { ctx_->Release(); ctx_ = nullptr; }
     candWnd_.Destroy();
     engine_.SaveUser();
@@ -185,6 +278,7 @@ void TextService::LoadSettings() {
     st.fuzzyMask = (uint32_t)(IniInt(L"fuzzy_mask", 0, path) & 0x1FF);
     st.abbrev = IniInt(L"abbrev", 1, path) != 0;
     st.prefix = IniInt(L"prefix", 1, path) != 0;
+    st.lm = IniInt(L"lm", 1, path) != 0;      // 上下文语言模型（bigram.bin 存在时生效）
     st.maxCands = 60;
     settings_ = st;
     int ps = IniInt(L"page_size", 5, path);
@@ -228,8 +322,15 @@ void TextService::EnsureEngine() {
         if (GetFileAttributesW(d.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
         if (engine_.Load(W2U8(d), W2U8(userPath))) {
             engineLoaded_ = true;
+            // 上下文语言模型（可选）：dict\bigram.bin 与 dictionary.bin 放一起
+            std::wstring bgCandidates[] = { dir + L"\\dict\\bigram.bin", dir + L"\\..\\dict\\bigram.bin" };
+            for (auto& b : bgCandidates) {
+                if (GetFileAttributesW(b.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+                if (engine_.LoadBigram(W2U8(b))) break;
+            }
             char buf[512];
-            std::snprintf(buf, sizeof(buf), "engine loaded: %s words=%zu", W2U8(d).c_str(), engine_.wordCount());
+            std::snprintf(buf, sizeof(buf), "engine loaded: %s words=%zu bigram=%zu", W2U8(d).c_str(),
+                          engine_.wordCount(), engine_.bigramEntries());
             LogLine(buf);
             return;
         }
@@ -306,6 +407,14 @@ void TextService::DoEdit(int op, const std::wstring& text, ITfContext* ctx, TfEd
     case kOpCommit: {
         if (composition_ && range_) {
             range_->SetText(ec, 0, text.c_str(), (LONG)text.size());
+            // 上屏后把光标显式移到文本末尾：否则宿主（记事本等）可能把光标留在插入点之前，
+            // 下一次组字就会插到刚上屏的文字前面（多词连打时顺序颠倒）。
+            range_->Collapse(ec, TF_ANCHOR_END);
+            if (ctx) {
+                TF_SELECTION sel{};
+                sel.range = range_;
+                ctx->SetSelection(ec, 1, &sel);
+            }
             ITfComposition* comp = composition_;
             composition_ = nullptr;
             range_->Release();
@@ -402,7 +511,10 @@ void TextService::ShowCandidates() {
     std::vector<std::wstring> items;
     for (int i = page_ * pageSize_; i < total && i < (page_ + 1) * pageSize_; ++i)
         items.push_back(engine_.candidate(i).text);
-    candWnd_.Show(items, page_, pageCount, page_ > 0, page_ + 1 < pageCount, CaretPoint());
+    // 触摸键盘弹出时：查询其屏幕区域，候选窗会避让到键盘上方
+    UpdateKeyboardState();
+    HWND owner = GetForegroundWindow();
+    candWnd_.Show(items, page_, pageCount, page_ > 0, page_ + 1 < pageCount, CaretPoint(), owner);
 }
 
 void TextService::CommitIndex(ITfContext* pic, int idx) {
@@ -449,6 +561,12 @@ STDMETHODIMP TextService::OnTestKeyDown(ITfContext* pic, WPARAM wParam, LPARAM l
     *pfEaten = FALSE;
     if (!activated_ || !pic) return S_OK;
     const WPARAM k = wParam;
+    if (LOWORD(k) == VK_PACKET) {   // 触摸键盘 / SendInput 的 Unicode 字符
+        wchar_t c = 0;
+        bool ok = DecodePacketChar(k, lParam, &c);
+        if (ok) *pfEaten = PacketEaten(c) ? TRUE : FALSE;
+        return S_OK;
+    }
     if (k == VK_SHIFT || k == VK_CONTROL || k == VK_MENU) return S_OK;
     bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
@@ -495,6 +613,12 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPara
     EnsureEngine();
     CheckSettings();
 
+    if (LOWORD(k) == VK_PACKET) {   // 触摸键盘 / SendInput 的 Unicode 字符
+        wchar_t c = 0;
+        bool ok = DecodePacketChar(k, lParam, &c);
+        if (ok) HandlePacketChar(pic, c, pfEaten);
+        return S_OK;
+    }
     if (!composing_) {
         if (!chineseMode_) return S_OK;
         if (k >= 'A' && k <= 'Z') {
@@ -629,6 +753,215 @@ STDMETHODIMP TextService::OnKeyUp(ITfContext* pic, WPARAM wParam, LPARAM /*lPara
         }
     }
     return S_OK;
+}
+
+// ---------- ITfFunctionProvider / ITfFnGetPreferredTouchKeyboardLayout ----------
+STDMETHODIMP TextService::GetType(GUID* guid) {
+    if (!guid) return E_INVALIDARG;
+    *guid = CLSID_TextService;
+    return S_OK;
+}
+STDMETHODIMP TextService::GetDescription(BSTR* desc) {
+    if (!desc) return E_INVALIDARG;
+    *desc = SysAllocString(L"VoiceIME 自研拼音输入法");
+    return *desc ? S_OK : E_OUTOFMEMORY;
+}
+STDMETHODIMP TextService::GetFunction(REFGUID rguid, REFIID riid, IUnknown** ppunk) {
+    if (!ppunk) return E_INVALIDARG;
+    *ppunk = nullptr;
+    if (IsEqualGUID(rguid, GUID_NULL)) return QueryInterface(riid, (void**)ppunk);
+    return E_NOINTERFACE;
+}
+STDMETHODIMP TextService::GetDisplayName(BSTR* name) {
+    if (!name) return E_INVALIDARG;
+    *name = SysAllocString(L"VoiceIME 触控优化拼音布局");
+    return *name ? S_OK : E_OUTOFMEMORY;
+}
+STDMETHODIMP TextService::GetLayout(TKBLayoutType* pTKBLayoutType, WORD* pwPreferredLayoutId) {
+    if (!pTKBLayoutType || !pwPreferredLayoutId) return E_INVALIDARG;
+    // 让 Win10/11 触摸键盘切到「简体中文拼音」触控优化布局（带候选翻页键的 9 宫格拼音）
+    *pTKBLayoutType = TKBLT_OPTIMIZED;
+    *pwPreferredLayoutId = kTkbSimplifiedChinesePinyin;  // 0x0804
+    return S_OK;
+}
+
+// ---------- 触摸键盘避让（IFrameworkInputPane） ----------
+void TextService::UpdateKeyboardState() {
+    if (!inputPane_) {
+        IFrameworkInputPane* pane = nullptr;
+        HRESULT hr = CoCreateInstance(CLSID_FrameworkInputPane_, nullptr, CLSCTX_INPROC_SERVER,
+                                      IID_IFrameworkInputPane_, (void**)&pane);
+        if (SUCCEEDED(hr) && pane) {
+            inputPane_ = pane;
+            if (!paneHandler_) paneHandler_ = new InputPaneHandler();
+            LogLine("InputPane ready");
+        }
+    }
+    if (!inputPane_) { kbVisible_ = false; return; }
+    IFrameworkInputPane* pane = static_cast<IFrameworkInputPane*>(inputPane_);
+    // 跟随前台窗口重新挂接显隐通知（切应用后 host hwnd 会变）
+    HWND fg = GetForegroundWindow();
+    if (fg && fg != paneHwnd_ && paneHandler_) {
+        if (paneCookie_) { pane->Unadvise(paneCookie_); paneCookie_ = 0; }
+        if (SUCCEEDED(pane->AdviseWithHWND(fg, paneHandler_, &paneCookie_))) paneHwnd_ = fg;
+    }
+    RECT rc{};
+    if (SUCCEEDED(pane->Location(&rc)) && rc.bottom > rc.top && rc.right > rc.left) {
+        kbRect_ = rc;
+        kbVisible_ = true;
+    } else {
+        kbVisible_ = false;
+    }
+    CandidateWindow::SetKeyboardRect(kbVisible_, kbRect_);
+}
+
+void TextService::OnKeyboardChanged(bool shown, const RECT* rc) {
+    if (shown && rc && rc->bottom > rc->top && rc->right > rc->left) {
+        kbRect_ = *rc;
+        kbVisible_ = true;
+    } else if (!shown) {
+        kbVisible_ = false;
+    }
+    CandidateWindow::SetKeyboardRect(kbVisible_, kbRect_);
+    if (composing_ && !engine_.display().empty()) ShowCandidates();  // 键盘弹出/收起时重排候选窗
+}
+
+// ---------- 触摸键盘 Unicode 字符（VK_PACKET） ----------
+// OnTestKeyDown 与 OnKeyDown 必须给出一致的吃键判断
+bool TextService::PacketEaten(wchar_t c) const {
+    if (c == kTkbNextPage || c == kTkbPrevPage) return composing_;
+    if (composing_) return true;   // 组合中触摸键盘发来的任何字符都先由输入法接管
+    if (!chineseMode_) return false;
+    wchar_t l = (c >= 'A' && c <= 'Z') ? (wchar_t)(c - 'A' + 'a') : c;
+    return (l >= 'a' && l <= 'z') || TouchPunct(c) != 0;
+}
+
+bool TextService::HandlePacketChar(ITfContext* pic, wchar_t c, WINBOOL* pfEaten) {
+    *pfEaten = FALSE;
+    if (!pic) pic = ctx_;
+    if (!pic) return false;
+    EnsureEngine();
+    CheckSettings();
+
+    // 触摸优化布局的「候选页」键：0xF003 下一页 / 0xF004 上一页
+    if (c == kTkbNextPage || c == kTkbPrevPage) {
+        if (!composing_) return false;
+        SetContext(pic);
+        int total = engine_.candidateCount();
+        int pageCount = (total + pageSize_ - 1) / pageSize_;
+        int np = page_ + (c == kTkbNextPage ? 1 : -1);
+        if (np >= 0 && np < pageCount) { page_ = np; ShowCandidates(); }
+        *pfEaten = TRUE;
+        return true;
+    }
+
+    wchar_t letter = (c >= 'A' && c <= 'Z') ? (wchar_t)(c - 'A' + 'a') : c;
+
+    if (!composing_) {
+        if (!chineseMode_) return false;
+        if (letter >= 'a' && letter <= 'z') {
+            SetContext(pic);
+            engine_.Clear();
+            engine_.Append((char)letter);
+            composing_ = true;
+            page_ = 0;
+            ApplyUpdate(pic);
+            ShowCandidates();
+            *pfEaten = TRUE;
+            return true;
+        }
+        wchar_t mapped = TouchPunct(c);
+        if (mapped) {
+            SetContext(pic);
+            ApplyInsert(pic, std::wstring(1, mapped));
+            *pfEaten = TRUE;
+            return true;
+        }
+        return false;
+    }
+
+    // ---- 组合中 ----
+    SetContext(pic);
+    if (letter >= 'a' && letter <= 'z') {
+        engine_.Append((char)letter);
+        page_ = 0;
+        ApplyUpdate(pic);
+        ShowCandidates();
+        *pfEaten = TRUE;
+        return true;
+    }
+    if (c == '\'' || c == 0x2019) {
+        engine_.Append('\'');
+        ApplyUpdate(pic);
+        ShowCandidates();
+        *pfEaten = TRUE;
+        return true;
+    }
+    if (c == '\b' || c == 0x7F) {
+        engine_.Backspace();
+        page_ = 0;
+        if (engine_.display().empty()) CancelComposition(pic);
+        else { ApplyUpdate(pic); ShowCandidates(); }
+        *pfEaten = TRUE;
+        return true;
+    }
+    if (c == ' ') {
+        if (engine_.candidateCount() > 0) {
+            CommitIndex(pic, std::min(page_ * pageSize_, engine_.candidateCount() - 1));
+        } else {
+            std::wstring raw = Utf8ToWide(engine_.display());
+            engine_.Clear();
+            composing_ = false;
+            page_ = 0;
+            candWnd_.Hide();
+            ApplyCommit(pic, raw);
+        }
+        *pfEaten = TRUE;
+        return true;
+    }
+    if (c == '\r' || c == '\n') {
+        std::wstring raw = Utf8ToWide(engine_.display());
+        engine_.Clear();
+        composing_ = false;
+        page_ = 0;
+        candWnd_.Hide();
+        ApplyCommit(pic, raw);
+        *pfEaten = TRUE;
+        return true;
+    }
+    if (c == 0x1B) {
+        CancelComposition(pic);
+        *pfEaten = TRUE;
+        return true;
+    }
+    if (c >= '1' && c <= '9') {
+        int idx = page_ * pageSize_ + (int)(c - '1');
+        if (idx < engine_.candidateCount()) CommitIndex(pic, idx);
+        *pfEaten = TRUE;
+        return true;
+    }
+    wchar_t mapped = TouchPunct(c);
+    if (mapped) {
+        std::wstring text;
+        if (engine_.candidateCount() > 0) text = engine_.Commit(std::min(page_ * pageSize_, engine_.candidateCount() - 1));
+        else text = Utf8ToWide(engine_.display());
+        engine_.Clear();
+        composing_ = false;
+        page_ = 0;
+        candWnd_.Hide();
+        text.push_back(mapped);
+        ApplyCommit(pic, text);
+        *pfEaten = TRUE;
+        return true;
+    }
+    // 其它可打印字符：结束组合并把字符原样上屏
+    CancelComposition(pic);
+    if (c >= 0x20) {
+        ApplyInsert(pic, std::wstring(1, c));
+        *pfEaten = TRUE;
+        return true;
+    }
+    return false;
 }
 
 } // namespace voiceime

@@ -42,6 +42,7 @@ static bool ExpectTop(ImeEngine& e, const char* input, const char* expect) {
 int main(int argc, char** argv) {
     std::string dict = argc > 1 ? argv[1] : "dictionary.bin";
     std::string user = argc > 2 ? argv[2] : "";
+    std::string bigram = argc > 3 ? argv[3] : "";   // 可选：bigram.bin（上下文语言模型）
     ImeEngine e;
     auto t0 = std::chrono::steady_clock::now();
     if (!e.Load(dict, user)) { std::printf("FAIL: cannot load dict %s\n", dict.c_str()); return 2; }
@@ -49,6 +50,14 @@ int main(int argc, char** argv) {
     double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     std::printf("dict loaded: words=%zu user=%zu load=%.1fms meanFreq=%.1f\n",
                 e.wordCount(), e.userWordCount(), ms, e.meanWordFreq());
+    if (!bigram.empty()) {
+        auto b0 = std::chrono::steady_clock::now();
+        bool okb = e.LoadBigram(bigram);
+        auto b1 = std::chrono::steady_clock::now();
+        std::printf("bigram loaded: %s entries=%zu load=%.1fms\n", okb ? "yes" : "NO", e.bigramEntries(),
+                    std::chrono::duration<double, std::milli>(b1 - b0).count());
+        if (!okb) ++g_fail;
+    }
 
     // 1. 基础整词 / 整句
     ExpectTop(e, "nihao", "你好");
@@ -158,6 +167,32 @@ int main(int argc, char** argv) {
         std::printf("%s settings.maxCands=20 -> cands=%d\n", ok ? "PASS" : "FAIL", e.candidateCount());
         if (ok) ++g_pass; else ++g_fail;
         st.maxCands = 60; e.SetSettings(st);
+    }
+
+
+    // 7.5 上下文语言模型（bigram）：长句靠词搭配选词 + 跨句上下文（需 bigram.bin）
+    if (e.hasBigram()) {
+        ExpectTop(e, "zheshiyigeceshi", "这是一个测试");            // 无 LM 时首选是「这时一个测试」
+        ExpectTop(e, "tahenxihuannizhegexiangmu", "他很喜欢你这个项目");
+        ExpectTop(e, "wozhendehenxihuan", "我真的很喜欢");
+        // 跨上屏上下文：先上屏「今天」，再打 tianqi -> 天气 应排第一
+        e.Clear();
+        for (const char* p = "jintian"; *p; ++p) e.Append(*p);
+        std::wstring first = e.Commit(0);
+        e.Clear();
+        for (const char* p = "tianqi"; *p; ++p) e.Append(*p);
+        std::string top2 = e.candidateCount() ? U(e.candidate(0).text) : "";
+        bool okctx = U(first) == "今天" && top2 == "天气";
+        std::printf("%s context: commit=%s + tianqi -> %s\n", okctx ? "PASS" : "FAIL", U(first).c_str(), top2.c_str());
+        if (okctx) ++g_pass; else ++g_fail;
+        // 关闭 LM 开关后应回到 unigram 排序（此时「这时一个测试」反超）
+        EngineSettings off = e.settings();
+        off.lm = false;
+        e.SetSettings(off);
+        ExpectTop(e, "zheshiyigeceshi", "这时一个测试");
+        off.lm = true;
+        e.SetSettings(off);
+        ExpectTop(e, "zheshiyigeceshi", "这是一个测试");
     }
 
     // 8. 性能：重复输入 2000 字母的整句

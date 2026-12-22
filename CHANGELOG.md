@@ -2,6 +2,35 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v2.2.0] - 2026-12-23 — 上下文语言模型 + Win10/11 触摸键盘 / 触屏
+
+### 新增
+- **上下文语言模型（词 bigram）**：`dict\bigram.bin`（VBIGM01，10.12 MB，1,529,644 条相邻词搭配，10.12 MB 由中文维基 20231101 + LCCC 统计、jieba 分词、去繁体变体、每前词最多 256 后继、`int16` 量化）
+  - 引擎 DP 边权：`0.8·P(w|prev) + 0.2·P(w)`（插值，未命中退回 `P(w)`，再加用户词权重）；`EngineSettings.lm`（默认开）+ `LoadBigram(path)`
+  - 跨句上下文：`Commit()` 记下上一句最后一个词作为下一句第一词的 `prev`
+  - 效果：`zheshiyigeceshi` → 这是一个测试（原：这时一个测试）、`tahenxihuannizhegexiangmu` → 他很喜欢你这个项目、`woxiangqugongyuanwan` → 我想去公园玩、`niyoukongma` → 你有空吗、打完「今天」再打 `tianqi` → 天气
+  - 构建工具 `scripts/lm_builder.py`；Linux 自检 50/50（含 LM 重排 / 跨上屏上下文 / 开关对比）
+- **Win10/11 触摸键盘（触控优化布局）**：
+  - 实现 `ITfFunctionProvider` + `ITfFnGetPreferredTouchKeyboardLayout`（`GetLayout` 返回 `TKBLT_OPTIMIZED` + `TKBL_OPT_SIMPLIFIED_CHINESE_PINYIN = 0x0804`），`Activate` 时用 `ITfSourceSingle::AdviseSingleSink(tid, IID_ITfFunctionProvider)` 注册
+  - `VK_PACKET`（触摸键盘 / `SendInput` Unicode）字符：`GetKeyboardState` + `ToUnicode` 解码 → 组字、`'` 分隔、退格、空格首选、回车原样上屏、Esc 取消、1–9 选词、中文标点映射
+  - 触摸键盘候选页键：`0xF003` 下一页、`0xF004` 上一页；非组合态的中文模式里字母与中文标点不泄漏到应用
+- **触屏候选窗**：
+  - 条目加高加大（`fontSize+14`，间距 20，宽度 +10）；独立可点的 ◀ ▶ 翻页按钮与居中页码；`HitTest` 支持 `-2/-3`
+  - 作为宿主窗口 owned window（`GWLP_HWNDPARENT`）；`NotifyWinEvent(EVENT_OBJECT_IME_SHOW/HIDE/CHANGE)`
+  - `IFrameworkInputPane` / `IFrameworkInputPaneHandler` 监听触摸键盘显隐与位置，`CandidateWindow::SetKeyboardRect` 让候选窗自动避开键盘（翻到光标上方或键盘上沿）；`WM_DPICHANGED` 动态缩放
+  - `src/ime/touch_keyboard.h`：补 mingw 缺的接口 / GUID 定义（Windows SDK `ctffunc.h` / `shobjidl.h`）
+- **设置界面**：新增「上下文语言模型」复选框（`lm=1`，默认开）
+- **安装脚本**：`install.ps1` 复制 `dict\bigram.bin`；新增 `scripts/build_ime.sh` 一键交叉编译 4 个 exe/dll
+
+### 清理
+- **只发一个普通版**：不再提供 `ime-only` 精简包，Release 只挂 `VoiceIME-v2.2.0.zip`
+- zip 内 `src/` 与仓库源码树一致，去掉重复源文件副本
+
+### 验证
+- 引擎自检：Linux 无 LM 44/44、带 bigram 50/50；39 字母整句平均 95.8 ms/轮（约 2.5 ms/键，无 LM 58 ms/轮）
+- 天池-HONG（Windows 11 x64）实机：自检 50/50；记事本长句选词与跨句上下文全部通过；候选窗鼠标点击 ◀ 翻页（1/10→2/10）与点选候选正确上屏（豆包输入框宿主实测）；`SendInput` Unicode（`VK_PACKET`）在 Win11 新版记事本不进入 TIP 的 `OnKeyDown`（已加日志确认），故翻页键以候选窗 ◀ ▶ 按钮为实机验证路径
+- 注册 `TFCAT_TIPCAP_IMMERSIVESUPPORT` 类别，声明兼容 WinUI/UWP 宿主（`ime_setup.cpp`）
+
 ## [v2.1.0] - 2026-12-23 — 从「能打字」到「像输入法」
 
 ### 新增

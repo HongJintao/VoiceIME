@@ -67,6 +67,10 @@ static int DoRegister(const std::wstring& dllPath) {
     }
     hr = cat->RegisterCategory(CLSID_TextService, GUID_TFCAT_TIP_KEYBOARD, CLSID_TextService);
     std::wprintf(L"[5] RegisterCategory(KEYBOARD) hr=0x%08lx\n", (unsigned long)hr);
+    // 声明兼容 UWP / WinUI 宿主（Win11 记事本、触摸键盘等）：mingw 头未定义该 GUID，手写取值
+    static const GUID kCatImmersive = {0x13a016df, 0x560b, 0x46cd, {0x94, 0x7a, 0x4c, 0x3a, 0xf1, 0xe0, 0xe3, 0x5d}};
+    hr = cat->RegisterCategory(CLSID_TextService, kCatImmersive, CLSID_TextService);
+    std::wprintf(L"[6] RegisterCategory(IMMERSIVESUPPORT) hr=0x%08lx\n", (unsigned long)hr);
     cat->Release();
     CoUninitialize();
 
@@ -79,6 +83,8 @@ static int DoUnregister() {
     ITfCategoryMgr* cat = nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER, IID_ITfCategoryMgr, (void**)&cat)) && cat) {
         cat->UnregisterCategory(CLSID_TextService, GUID_TFCAT_TIP_KEYBOARD, CLSID_TextService);
+        static const GUID kCatImmersive = {0x13a016df, 0x560b, 0x46cd, {0x94, 0x7a, 0x4c, 0x3a, 0xf1, 0xe0, 0xe3, 0x5d}};
+        cat->UnregisterCategory(CLSID_TextService, kCatImmersive, CLSID_TextService);
         cat->Release();
     }
     ITfInputProcessorProfiles* profiles = nullptr;

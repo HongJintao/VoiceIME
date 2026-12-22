@@ -12,9 +12,12 @@ VoiceIME 仓库内的**自研源码**（`src/`、根目录脚本）以 MIT 许�
 | sherpa-onnx v2.0.4 | 语音条本地语音识别推理库 | Apache-2.0 | https://github.com/k2-fsa/sherpa-onnx |
 | sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30 | 语音条中文流式模型 | 见模型发布页 | https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models |
 | ONNX Runtime | 推理运行时（随 sherpa-onnx 分发） | MIT | https://github.com/microsoft/onnxruntime |
+| 中文维基百科与维基百科语料（20231101 中文 dump） | 统计词 bigram 搭配（构建 `dict/bigram.bin` 用） | CC BY-SA 4.0 / GFDL | https://dumps.wikimedia.org/zhwiki/ |
+| LCCC（Large-scale Cleaned Chinese Conversation） | 统计词 bigram 搭配（构建 `dict/bigram.bin` 用） | Apache-2.0 | https://github.com/thu-coai/CDial-GPT |
 
 说明：
 - `dictionary.bin` 是由上述 MIT 开源词典数据离线构建的二进制词典，不包含 GPL 代码。
+- `bigram.bin` 是由中文维基（CC BY-SA 4.0）与 LCCC（Apache-2.0）语料**统计派生**的相邻词共现计数（int16 量化），不含原文文本；统计结果按 CC BY-SA 4.0 相同方式共享。
 - v2 发布包**不再包含** Nova 星语安装器（仅 v1.1.0 及更早版本包含）。
 - 语音模型文件（`encoder.int8.onnx` / `decoder.onnx` / `joiner.int8.onnx` / `tokens.txt`）来自 sherpa-onnx 官方 `asr-models` 发布附件，许可与引用要求以官方发布页为准。
 

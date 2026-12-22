@@ -81,6 +81,7 @@ static const int kMaxCands = 60;      // 候选上限
 static const double kLearnDelta = 0.35;
 static const double kAbbrevPenalty = 2.6;  // 简拼命中相对全拼的降权
 static const double kPrefixPenalty = 1.2;  // 前缀补全（未打完）相对完整输入的降权
+static const double kLmLambda = 0.8;       // 插值 bigram 权重：P = λ·P(w|prev) + (1-λ)·P(w)
 
 // 模糊音折叠：词典 key 与用户输入走同一函数，保证一致
 std::string FoldFuzzy(const std::string& in, uint32_t m) {
@@ -141,6 +142,29 @@ struct ImeEngine::Impl {
     std::unordered_map<std::string, std::vector<int>> bucket2; // >=2 字母 key，按前 2 字母分桶
     std::unordered_map<std::string, std::vector<int>> abbrevIdx; // 简拼 -> 词 id
 
+    // ---- 上下文语言模型（词 bigram，VBIGM01）----
+    bool bgLoaded = false;
+    size_t bgEntryCount = 0;
+    std::vector<uint32_t> bgOff;   // words.size()+1：prev 词 id -> [off, off_next)
+    std::vector<uint32_t> bgNext;  // 后继词 id（同一 prev 内升序）
+    std::vector<int16_t> bgQ;      // 量化条件对数概率：q = round(ln P(w|prev) * 256)
+    int ctxPrev = -1;              // 上一句最后落词的词 id（跨候选上屏保持上下文）；-1=无
+
+    // 查 bigram 条件概率：命中返回 true 并写出 ln P(w|prev)
+    bool FindBigram(int prev, int next, double* lnP) const {
+        if (!bgLoaded || prev < 0 || next < 0 || (size_t)prev >= words.size()) return false;
+        uint32_t lo = bgOff[(size_t)prev], hi = bgOff[(size_t)prev + 1];
+        if (lo >= hi) return false;
+        const uint32_t* base = bgNext.data();
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo) / 2;
+            uint32_t v = base[mid];
+            if (v == (uint32_t)next) { *lnP = (double)bgQ[mid] / 256.0; return true; }
+            if (v < (uint32_t)next) lo = mid + 1; else hi = mid;
+        }
+        return false;
+    }
+
     // 按当前模糊音设置重建 key 与索引
     void RebuildIndex() {
         const uint32_t mask = st.fuzzyMask;
@@ -166,8 +190,23 @@ struct ImeEngine::Impl {
             userKeys[i] = mask ? FoldFuzzy(userWords[i]->letters, mask) : userWords[i]->letters;
     }
 
-    double edgeScore(const WordEntry& w) const {
-        return std::log((double)w.freq + 1.0) + (double)w.userWeight - logTotal;
+    // 边的对数概率：ln P(w) + userWeight；上下文语言模型启用时用插值 bigram P(w|prev) 替换 P(w)
+    double edgeScore(int wid, int prevId) const {
+        const WordEntry& w = WordAt(wid);
+        const double uni = std::log((double)w.freq + 1.0) - logTotal;
+        double s = uni;
+        if (bgLoaded && st.lm && wid >= 0 && prevId >= 0) {
+            double q = 0;
+            if (FindBigram(prevId, wid, &q)) {
+                // ln( λ·exp(q) + (1-λ)·exp(uni) )
+                const double a = kLmLambda * std::exp(q);
+                const double b = (1.0 - kLmLambda) * std::exp(uni);
+                s = std::log(a + b);
+            } else {
+                s = uni + std::log(1.0 - kLmLambda);  // 未见搭配只退回 unigram
+            }
+        }
+        return s + (double)w.userWeight;
     }
 
     static bool MatchAt(const std::string& text, size_t pos, const std::string& key) {
@@ -284,25 +323,29 @@ struct ImeEngine::Impl {
         std::vector<int> hits;
         std::vector<std::pair<int, int>> abHits;
         for (int pos = 0; pos < L; ++pos) {
-            if (paths[pos].empty()) continue;
+            const int nPaths = (int)paths[pos].size();
+            if (nPaths == 0) continue;
             hits.clear();
             MatchWords(m, (size_t)pos, hits);
             if (st.abbrev) {
                 MatchAbbrev(m, (size_t)pos, abHits);
                 for (auto& pr : abHits) {
-                    const WordEntry& w = WordAt(pr.first);
-                    double sc = edgeScore(w) - kAbbrevPenalty;
-                    for (int pi = 0; pi < (int)paths[pos].size(); ++pi)
-                        Relax(pos + pr.second, paths[pos][pi].score + sc, pos, pi, pr.first);
+                    const int to = pos + pr.second;
+                    for (int pi = 0; pi < nPaths; ++pi) {
+                        const int prevId = (pos == 0) ? ctxPrev : paths[pos][pi].wordId;
+                        const double sc = edgeScore(pr.first, prevId) - kAbbrevPenalty;
+                        Relax(to, paths[pos][pi].score + sc, pos, pi, pr.first);
+                    }
                 }
             }
             for (int wid : hits) {
-                const WordEntry& w = WordAt(wid);
-                int to = pos + (int)KeyAt(wid).size();
+                const int to = pos + (int)KeyAt(wid).size();
                 if (to > L) continue;
-                double sc = edgeScore(w);
-                for (int pi = 0; pi < (int)paths[pos].size(); ++pi)
+                for (int pi = 0; pi < nPaths; ++pi) {
+                    const int prevId = (pos == 0) ? ctxPrev : paths[pos][pi].wordId;
+                    const double sc = edgeScore(wid, prevId);
                     Relax(to, paths[pos][pi].score + sc, pos, pi, wid);
+                }
             }
         }
 
@@ -333,12 +376,13 @@ struct ImeEngine::Impl {
                 int idx = (int)(lo - sortedIdx.begin());
                 tail.clear();
                 int scanned = 0;
+                const int prevAtPos = (pos == 0) ? ctxPrev : paths[pos][0].wordId;
                 for (; idx < (int)sortedIdx.size() && scanned < 20000; ++idx, ++scanned) {
                     int id = sortedIdx[idx];
                     const std::string& k = keys[id];
                     if (k.size() <= rem.size()) { if (k.compare(rem) != 0) break; continue; }
                     if (k.compare(0, rem.size(), rem) != 0) break;
-                    tail.push_back(TailHit{edgeScore(words[id]) - kPrefixPenalty, id});
+                    tail.push_back(TailHit{edgeScore(id, prevAtPos) - kPrefixPenalty, id});
                 }
                 if (tail.empty()) continue;
                 int take = std::min<int>((int)tail.size(), 24);
@@ -395,6 +439,9 @@ const EngineSettings& ImeEngine::settings() const { return p_->st; }
 
 bool ImeEngine::Load(const std::string& dict_path, const std::string& user_path) {
     p_->userPath = user_path;
+    p_->bgLoaded = false; p_->bgEntryCount = 0;
+    p_->bgOff.clear(); p_->bgNext.clear(); p_->bgQ.clear();
+    p_->ctxPrev = -1;
     std::ifstream fp(dict_path, std::ios::binary);
     if (!fp) return false;
     char magic[8];
@@ -492,6 +539,39 @@ bool ImeEngine::Load(const std::string& dict_path, const std::string& user_path)
     return true;
 }
 
+bool ImeEngine::LoadBigram(const std::string& path) {
+    p_->bgLoaded = false; p_->bgEntryCount = 0;
+    p_->bgOff.clear(); p_->bgNext.clear(); p_->bgQ.clear();
+    if (!p_->loaded || path.empty()) return false;
+    std::ifstream fp(path, std::ios::binary);
+    if (!fp) return false;
+    char magic[8];
+    fp.read(magic, 8);
+    if (fp.gcount() != 8 || std::memcmp(magic, "VBIGM01\0", 8) != 0) return false;
+    uint32_t nWords = 0, nEntries = 0;
+    fp.read((char*)&nWords, 4);
+    fp.read((char*)&nEntries, 4);
+    if (!fp || nWords == 0 || nWords != (uint32_t)p_->words.size()) return false;
+    if (nEntries == 0 || nEntries > 60000000u) return false;
+    p_->bgOff.resize((size_t)nWords + 1);
+    fp.read((char*)p_->bgOff.data(), (std::streamsize)((size_t)nWords + 1) * 4);
+    p_->bgNext.resize(nEntries);
+    fp.read((char*)p_->bgNext.data(), (std::streamsize)nEntries * 4);
+    // 一次性读入 q 数组（int16，按小端存储；x86/ARM64 均小端）
+    std::vector<uint8_t> qbuf((size_t)nEntries * 2);
+    fp.read((char*)qbuf.data(), (std::streamsize)qbuf.size());
+    if (!fp) { p_->bgOff.clear(); p_->bgNext.clear(); return false; }
+    p_->bgQ.resize(nEntries);
+    std::memcpy(p_->bgQ.data(), qbuf.data(), qbuf.size());
+    p_->bgLoaded = true;
+    p_->bgEntryCount = nEntries;
+    if (!raw_.empty()) Rebuild();
+    return true;
+}
+
+bool ImeEngine::hasBigram() const { return p_->bgLoaded; }
+size_t ImeEngine::bigramEntries() const { return p_->bgEntryCount; }
+
 bool ImeEngine::SaveUser() {
     if (p_->userPath.empty() || !p_->loaded) return false;
     std::ofstream of(p_->userPath, std::ios::trunc);
@@ -537,6 +617,7 @@ bool ImeEngine::Backspace() {
 bool ImeEngine::CommitRaw() {
     if (raw_.empty()) return false;
     raw_.clear(); display_.clear(); cands_.clear();
+    p_->ctxPrev = -1;   // 上屏的是拼音字母，不构成语言上下文
     return true;
 }
 
@@ -579,6 +660,8 @@ std::wstring ImeEngine::Commit(int idx) {
     }
     p_->userDirty = true;
     SaveUser();
+    // 记下本次上屏的最后一个词作为下一句的上下文（只认主词典词）
+    p_->ctxPrev = (!c.wordIds.empty() && c.wordIds.back() >= 0) ? c.wordIds.back() : -1;
     Clear();
     return c.text;
 }

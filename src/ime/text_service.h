@@ -1,4 +1,6 @@
-// VoiceIME 自研 TSF 文本服务（ITfTextInputProcessor + ITfKeyEventSink + ITfThreadMgrEventSink + ITfCompositionSink）
+// VoiceIME 自研 TSF 文本服务
+// ITfTextInputProcessor + ITfThreadMgrEventSink + ITfKeyEventSink + ITfCompositionSink
+// + ITfFunctionProvider / ITfFnGetPreferredTouchKeyboardLayout（Win10/11 触摸键盘触控优化布局）
 #pragma once
 #include <windows.h>
 #include <msctf.h>
@@ -6,13 +8,18 @@
 #include <vector>
 #include "../engine/engine.hpp"
 #include "candidate_window.h"
+#include "touch_keyboard.h"
 
 namespace voiceime {
+
+struct InputPaneHandler;
 
 class TextService final : public ITfTextInputProcessor,
                           public ITfThreadMgrEventSink,
                           public ITfKeyEventSink,
-                          public ITfCompositionSink {
+                          public ITfCompositionSink,
+                          public ITfFunctionProvider,
+                          public ITfFnGetPreferredTouchKeyboardLayout {
 public:
     TextService();
 
@@ -47,9 +54,23 @@ public:
     // ITfCompositionSink
     STDMETHODIMP OnCompositionTerminated(TfEditCookie ecWrite, ITfComposition* pComposition) override;
 
-    // 候选窗回调（鼠标点击 / 滚轮翻页）
+    // ITfFunctionProvider（触摸键盘通过它查询 ITfFnGetPreferredTouchKeyboardLayout）
+    STDMETHODIMP GetType(GUID* guid) override;
+    STDMETHODIMP GetDescription(BSTR* desc) override;
+    STDMETHODIMP GetFunction(REFGUID rguid, REFIID riid, IUnknown** ppunk) override;
+
+    // ITfFunction（ITfFnGetPreferredTouchKeyboardLayout 的基接口）
+    STDMETHODIMP GetDisplayName(BSTR* name) override;
+
+    // ITfFnGetPreferredTouchKeyboardLayout：告诉 Win10/11 触摸键盘用「简体中文拼音触控优化布局」
+    STDMETHODIMP GetLayout(TKBLayoutType* pTKBLayoutType, WORD* pwPreferredLayoutId) override;
+
+    // 候选窗回调（鼠标 / 触屏点击、滚轮 / 翻页按钮）
     void OnCandidateClick(int index);
     void OnWheel(int dir);
+
+    // 触摸键盘（InputPane）显隐回调
+    void OnKeyboardChanged(bool shown, const RECT* rc);
 
     // edit session 回调
     enum EditOp { kOpUpdate = 1, kOpCommit = 2, kOpCancel = 3, kOpInsert = 4 };
@@ -75,6 +96,14 @@ private:
     ITfComposition* composition_ = nullptr;
     ITfRange* range_ = nullptr;
 
+    // 触摸键盘（IFrameworkInputPane，延迟创建；老系统上没有则为空）
+    IUnknown* inputPane_ = nullptr;
+    InputPaneHandler* paneHandler_ = nullptr;
+    DWORD paneCookie_ = 0;
+    HWND paneHwnd_ = nullptr;
+    RECT kbRect_{};
+    bool kbVisible_ = false;
+
     ImeEngine engine_;
     bool engineLoaded_ = false;
     CandidateWindow candWnd_;
@@ -92,6 +121,11 @@ private:
     void CommitIndex(ITfContext* pic, int idx);
     void ShowCandidates();
     bool MapPunct(WPARAM vkey, wchar_t out[2]) const;
+
+    // ---- 触摸键盘 / 触屏输入 ----
+    void UpdateKeyboardState();
+    bool HandlePacketChar(ITfContext* pic, wchar_t c, WINBOOL* pfEaten);
+    bool PacketEaten(wchar_t c) const;
 };
 
 } // namespace voiceime

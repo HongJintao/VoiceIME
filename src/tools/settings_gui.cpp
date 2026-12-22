@@ -11,6 +11,7 @@ enum {
     IDC_CHK_BASE = 1000,   // 1000..1008 模糊音复选框
     IDC_ABBREV = 1020,
     IDC_PREFIX = 1021,
+    IDC_LM = 1024,
     IDC_PAGESIZE = 1022,
     IDC_FONTSIZE = 1023,
     IDC_SAVE = 1030,
@@ -59,7 +60,7 @@ static void IniSetInt(const wchar_t* key, int v) {
 
 static HWND g_hwnd;
 static HWND g_chk[9];
-static HWND g_abbrev, g_prefix, g_page, g_font, g_status;
+static HWND g_abbrev, g_prefix, g_lm, g_page, g_font, g_status;
 static HFONT g_fontUI;
 
 static HWND Make(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id) {
@@ -75,6 +76,7 @@ static void LoadIntoUi() {
         SendMessageW(g_chk[i], BM_SETCHECK, (mask & kFuzzyBits[i]) ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_abbrev, BM_SETCHECK, IniInt(L"abbrev", 1) ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_prefix, BM_SETCHECK, IniInt(L"prefix", 1) ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(g_lm, BM_SETCHECK, IniInt(L"lm", 1) ? BST_CHECKED : BST_UNCHECKED, 0);
     int ps = IniInt(L"page_size", 5);
     SendMessageW(g_page, CB_SETCURSEL, ps == 7 ? 1 : (ps == 9 ? 2 : 0), 0);
     int fs = IniInt(L"font_size", 20);
@@ -121,26 +123,27 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         Make(L"BUTTON", L"全部关闭", BS_PUSHBUTTON, 324, 218, 100, 30, IDC_ALL_OFF);
 
         Make(L"STATIC", L"输入选项", 0, 24, 268, 300, 24, -1);
-        g_abbrev = Make(L"BUTTON", L"简拼：nh → 你好（每个字只打首字母）", BS_AUTOCHECKBOX, 28, 296, 420, 28, IDC_ABBREV);
-        g_prefix = Make(L"BUTTON", L"渐进补全：没打完拼音也先出候选（nih → 你好）", BS_AUTOCHECKBOX, 28, 326, 480, 28, IDC_PREFIX);
-        Make(L"STATIC", L"每页候选数：", 0, 28, 366, 110, 26, -1);
-        g_page = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 140, 362, 80, 120, IDC_PAGESIZE);
+        g_lm = Make(L"BUTTON", L"上下文语言模型：整句按词搭配选词，长句更通顺（需要 dict\\bigram.bin）", BS_AUTOCHECKBOX, 28, 296, 560, 28, IDC_LM);
+        g_abbrev = Make(L"BUTTON", L"简拼：nh → 你好（每个字只打首字母）", BS_AUTOCHECKBOX, 28, 326, 420, 28, IDC_ABBREV);
+        g_prefix = Make(L"BUTTON", L"渐进补全：没打完拼音也先出候选（nih → 你好）", BS_AUTOCHECKBOX, 28, 356, 480, 28, IDC_PREFIX);
+        Make(L"STATIC", L"每页候选数：", 0, 28, 396, 110, 26, -1);
+        g_page = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 140, 392, 80, 120, IDC_PAGESIZE);
         SendMessageW(g_page, CB_ADDSTRING, 0, (LPARAM)L"5");
         SendMessageW(g_page, CB_ADDSTRING, 0, (LPARAM)L"7");
         SendMessageW(g_page, CB_ADDSTRING, 0, (LPARAM)L"9");
-        Make(L"STATIC", L"候选字号：", 0, 250, 366, 100, 26, -1);
-        g_font = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 352, 362, 80, 120, IDC_FONTSIZE);
+        Make(L"STATIC", L"候选字号：", 0, 250, 396, 100, 26, -1);
+        g_font = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 352, 392, 80, 120, IDC_FONTSIZE);
         SendMessageW(g_font, CB_ADDSTRING, 0, (LPARAM)L"16");
         SendMessageW(g_font, CB_ADDSTRING, 0, (LPARAM)L"20");
         SendMessageW(g_font, CB_ADDSTRING, 0, (LPARAM)L"24");
         SendMessageW(g_font, CB_ADDSTRING, 0, (LPARAM)L"28");
 
-        Make(L"BUTTON", L"保存并立即生效", BS_PUSHBUTTON, 28, 408, 160, 38, IDC_SAVE);
-        Make(L"BUTTON", L"打开用户词库", BS_PUSHBUTTON, 200, 408, 130, 38, IDC_OPEN_USER);
-        Make(L"BUTTON", L"清空用户词库", BS_PUSHBUTTON, 342, 408, 130, 38, IDC_CLEAR_USER);
-        Make(L"BUTTON", L"打开数据目录", BS_PUSHBUTTON, 484, 408, 130, 38, IDC_OPEN_DIR);
+        Make(L"BUTTON", L"保存并立即生效", BS_PUSHBUTTON, 28, 438, 160, 38, IDC_SAVE);
+        Make(L"BUTTON", L"打开用户词库", BS_PUSHBUTTON, 200, 438, 130, 38, IDC_OPEN_USER);
+        Make(L"BUTTON", L"清空用户词库", BS_PUSHBUTTON, 342, 438, 130, 38, IDC_CLEAR_USER);
+        Make(L"BUTTON", L"打开数据目录", BS_PUSHBUTTON, 484, 438, 130, 38, IDC_OPEN_DIR);
 
-        g_status = Make(L"STATIC", L"", SS_LEFT, 28, 458, 600, 40, IDC_STATUS);
+        g_status = Make(L"STATIC", L"", SS_LEFT, 28, 488, 600, 40, IDC_STATUS);
         LoadIntoUi();
         std::wstring st = L"配置保存在 " + IniPath() + L"（点保存后输入法自动热加载）";
         SetWindowTextW(g_status, st.c_str());
@@ -158,6 +161,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             IniSetInt(L"fuzzy_mask", mask);
             IniSetInt(L"abbrev", SendMessageW(g_abbrev, BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0);
             IniSetInt(L"prefix", SendMessageW(g_prefix, BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0);
+            IniSetInt(L"lm", SendMessageW(g_lm, BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0);
             static const int kPages[3] = {5, 7, 9};
             static const int kFonts[4] = {16, 20, 24, 28};
             int pi = (int)SendMessageW(g_page, CB_GETCURSEL, 0, 0); if (pi < 0 || pi > 2) pi = 0;
@@ -210,7 +214,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nShow) {
     wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     wc.lpszClassName = L"VoiceIMESettingsWindow";
     RegisterClassExW(&wc);
-    RECT rc{0, 0, 660, 530};
+    RECT rc{0, 0, 660, 560};
     AdjustWindowRect(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
     HWND hwnd = CreateWindowExW(0, wc.lpszClassName, kTitle, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                                 CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
