@@ -1,0 +1,65 @@
+name: _rel_v22
+on:
+  push:
+    paths:
+      - .github/workflows/_rel_v22.yml
+permissions:
+  contents: write
+jobs:
+  rel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Cleanup temp workflows
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -f .github/workflows/_dbg.yml .github/workflows/_sync_v22.yml .github/workflows/_rel_v22.yml || true
+          git commit -m "chore: 删除一次性 workflow（v2.2.0 已发布）" || echo nothing
+          git push || echo PUSH_FAIL
+      - name: Download package
+        run: |
+          ok=0
+          for i in 1 2 3 4 5; do
+            curl -sS -L --max-time 900 -o /tmp/VoiceIME-v2.2.0.zip "https://aka.doubaocdn.com/s/FuvOsEDnbU" && ok=1 && break
+            echo "retry $i"; sleep 5
+          done
+          test "$ok" = 1
+          ls -l /tmp/VoiceIME-v2.2.0.zip
+          echo "df7884825a7488c37c4f231f57726b0e  /tmp/VoiceIME-v2.2.0.zip" | md5sum -c -
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for tag in v2.0.0 v2.1.0; do
+            for a in $(gh release view "$tag" --json assets -q '.assets[].name' | grep -i 'ime-only' || true); do
+              gh release delete-asset "$tag" "$a" -y || true
+            done
+            body=$(gh release view "$tag" --json body -q .body)
+            if echo "$body" | grep -q 'ime-only'; then
+              echo "$body" | grep -v 'ime-only' > /tmp/b_$tag.md
+              gh release edit "$tag" --notes-file /tmp/b_$tag.md || true
+            fi
+          done
+          cat > /tmp/notes.md <<'EOF'
+          ## VoiceIME v2.2.0 — 长句会说人话，触屏也能打
+
+          - **上下文语言模型（词 bigram，纯本地）**：`dict/bigram.bin` 10.1 MB / 1,529,644 条词搭配；`zheshiyigeceshi` → 这是一个测试、`tahenxihuannizhegexiangmu` → 他很喜欢你这个项目，并支持跨句上下文
+          - **Win10/11 触摸键盘**：实现 `ITfFnGetPreferredTouchKeyboardLayout` 声明简体中文触控优化拼音布局，注册 `TFCAT_TIPCAP_IMMERSIVESUPPORT`
+          - **触屏候选窗**：条目加大、独立 ◀ ▶ 翻页按钮、点选直接上屏；owned window + `NotifyWinEvent` + `IFrameworkInputPane` 键盘避让
+          - **设置界面**：新增「上下文语言模型」开关；改配置热加载
+          - **仍然只有一个普通版**：`VoiceIME-v2.2.0.zip`（约 146 MB，含输入法 + 设置 + 词典/语言模型 + 语音条 + 源码）；不再发 ime-only 精简包
+
+          ### 已知限制
+          - Win11 新版记事本不会把 `SendInput` Unicode（`VK_PACKET`）交给 TIP 按键回调，触屏翻页请用候选窗 ◀ ▶ 按钮（已实机验证）
+          - 触控优化布局声明与键盘避让已实现，但无实体触屏设备，真实触屏手感待验证
+          - 语言模型是统计 bigram，不是神经网络 LM
+          EOF
+          if gh release view v2.2.0 >/dev/null 2>&1; then
+            gh release upload v2.2.0 /tmp/VoiceIME-v2.2.0.zip --clobber
+          else
+            gh release create v2.2.0 /tmp/VoiceIME-v2.2.0.zip -t "VoiceIME v2.2.0" -F /tmp/notes.md
+          fi
+          gh release view v2.2.0 --json url,assets -q '.url, (.assets[] | .name + "  " + (.size|tostring))'
