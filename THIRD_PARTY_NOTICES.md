@@ -1,17 +1,30 @@
 # 第三方组件声明（THIRD PARTY NOTICES）
 
 VoiceIME 仓库内的**自研源码**（`src/`、根目录脚本）以 MIT 许可发布，见 [LICENSE](LICENSE)。
-发布包中另含或依赖以下第三方组件，它们各自遵循原许可：
+
+## v2.0.0（自研拼音输入法 + 可选语音条）
+
+| 组件 | 用途 | 许可 | 来源 |
+|---|---|---|---|
+| jieba 词典 | 现代汉语词表（构建 `dictionary.bin` 用） | MIT | https://github.com/fxsjy/jieba |
+| mozillazg/phrase_pinyin | 成语 / 短语拼音（构建词典用） | MIT | https://github.com/mozillazg/phrase-pinyin-data |
+| pypinyin | 单字拼音表（构建词典用） | MIT | https://github.com/mozillazg/python-pinyin |
+| sherpa-onnx v2.0.4 | 语音条本地语音识别推理库 | Apache-2.0 | https://github.com/k2-fsa/sherpa-onnx |
+| sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30 | 语音条中文流式模型 | 见模型发布页 | https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models |
+| ONNX Runtime | 推理运行时（随 sherpa-onnx 分发） | MIT | https://github.com/microsoft/onnxruntime |
+
+说明：
+- `dictionary.bin` 是由上述 MIT 开源词典数据离线构建的二进制词典，不包含 GPL 代码。
+- v2 发布包**不再包含** Nova 星语安装器（仅 v1.1.0 及更早版本包含）。
+- 语音模型文件（`encoder.int8.onnx` / `decoder.onnx` / `joiner.int8.onnx` / `tokens.txt`）来自 sherpa-onnx 官方 `asr-models` 发布附件，许可与引用要求以官方发布页为准。
+
+## v1.x（历史，寄宿 Nova 版本）
 
 | 组件 | 用途 | 许可 | 来源 |
 |---|---|---|---|
 | Nova 星语（nova-windows）1.0.6.2 | 拼音输入法（含本地 GPT-2 选词小模型） | GPL-3.0 | https://github.com/nova-ime/nova-windows |
 | Rime / librime | 输入法内核 | BSD-3-Clause | https://github.com/rime/librime |
-| sherpa-onnx v2.0.4（Windows x64 shared MT） | 本地语音识别推理库 | Apache-2.0 | https://github.com/k2-fsa/sherpa-onnx |
-| sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30 | 中文流式语音识别模型 | 见模型发布页 | https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models |
-| ONNX Runtime | 神经网络推理运行时（随 sherpa-onnx 分发） | MIT | https://github.com/microsoft/onnxruntime |
 
-说明：
-- 发布包中的 `Nova-1.0.6.2-installer.exe` 为上游原样文件，未做任何修改；VoiceIME 与其为独立进程，仅通过系统输入能力配合工作。
-- 语音模型文件（`encoder.int8.onnx` / `decoder.onnx` / `joiner.int8.onnx` / `tokens.txt`）来自 sherpa-onnx 官方 `asr-models` 发布附件，许可与引用要求以官方发布页为准。
-- 若你是上述项目的作者并认为本仓库引用方式有不妥之处，请开 Issue 联系调整。
+说明：v1.x 发布包中的 `Nova-1.0.6.2-installer.exe` 为上游原样文件，未做任何修改。
+
+若你是上述项目的作者并认为本仓库引用方式有不妥之处，请开 Issue 联系调整。
