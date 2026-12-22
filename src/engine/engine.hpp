@@ -8,9 +8,30 @@ namespace voiceime {
 
 struct Candidate {
     std::wstring text;          // 上屏文本
-    std::string letters;        // 该候选覆盖的拼音字母（无分隔）
+    std::string letters;        // 用户实际敲的拼音字母（无分隔）
     double score = 0;
     std::vector<int> wordIds;   // 组成该候选的词条 id（整句=多段）
+};
+
+// 模糊音开关（位掩码）
+enum FuzzyBits : uint32_t {
+    kFuzzZhZ   = 1u << 0,   // zh = z
+    kFuzzChC   = 1u << 1,   // ch = c
+    kFuzzShS   = 1u << 2,   // sh = s
+    kFuzzNL    = 1u << 3,   // n = l
+    kFuzzFH    = 1u << 4,   // f = h
+    kFuzzRL    = 1u << 5,   // r = l
+    kFuzzAnAng = 1u << 6,   // an = ang（含 ian/iang、uan/uang）
+    kFuzzEnEng = 1u << 7,   // en = eng
+    kFuzzInIng = 1u << 8,   // in = ing
+};
+
+// 输入法引擎设置（由设置界面写入 settings.ini，DLL 热读取）
+struct EngineSettings {
+    uint32_t fuzzyMask = 0;   // 0 = 关闭模糊音
+    bool abbrev = true;       // 简拼：nh -> 你好
+    bool prefix = true;       // 渐进：未打完整音节 / 只打前缀也出候选
+    int maxCands = 60;
 };
 
 class ImeEngine {
@@ -21,6 +42,10 @@ public:
     // dict_path: dictionary.bin（UTF-8 路径）；user_path: 用户词库 TSV（可为空串=不持久化）
     bool Load(const std::string& dict_path, const std::string& user_path = "");
     bool SaveUser();
+
+    // 运行期修改设置：已加载词典时立即重建索引并刷新当前候选
+    void SetSettings(const EngineSettings& s);
+    const EngineSettings& settings() const;
 
     // ---- 输入编辑 ----
     void Clear();
@@ -53,5 +78,8 @@ private:
 // UTF-8 <-> UTF-16 helpers（跨平台）
 std::wstring Utf8ToWide(const std::string& s);
 std::string WideToUtf8(const std::wstring& s);
+
+// 模糊音折叠：把拼音字母串按 mask 归并到同一规范形（对词典与输入使用同一函数）
+std::string FoldFuzzy(const std::string& letters, uint32_t mask);
 
 } // namespace voiceime

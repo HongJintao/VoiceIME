@@ -6,9 +6,13 @@ namespace voiceime {
 
 static void (*g_clickHandler)(int) = nullptr;
 static void (*g_wheelHandler)(int) = nullptr;
+static int g_pageSize = 5;
+static int g_fontSize = 20;
 
 void CandidateWindow::SetClickHandler(void (*fn)(int)) { g_clickHandler = fn; }
 void CandidateWindow::SetWheelHandler(void (*fn)(int)) { g_wheelHandler = fn; }
+void CandidateWindow::SetPageSize(int n) { if (n >= 3 && n <= 9) g_pageSize = n; }
+void CandidateWindow::SetFontSize(int px) { if (px >= 12 && px <= 40) g_fontSize = px; }
 
 CandidateWindow::CandidateWindow() {}
 CandidateWindow::~CandidateWindow() { Destroy(); }
@@ -64,10 +68,10 @@ void CandidateWindow::Show(const std::vector<std::wstring>& items, int page, int
     // 量尺寸
     HDC hdc = GetDC(hwnd_);
     HGDIOBJ old = nullptr;
-    HFONT fontItem = CreateFontW(-Scale(20), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+    HFONT fontItem = CreateFontW(-Scale(g_fontSize), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                  CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-    HFONT fontIdx = CreateFontW(-Scale(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+    HFONT fontIdx = CreateFontW(-Scale(g_fontSize * 3 / 5 > 11 ? g_fontSize * 3 / 5 : 11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                 CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
     int padX = Scale(14), padY = Scale(8), gap = Scale(18);
@@ -82,7 +86,7 @@ void CandidateWindow::Show(const std::vector<std::wstring>& items, int page, int
         wsprintfW(idx, L"%d", num);
         SIZE sn{}; GetTextExtentPoint32W(hdc, idx, (int)wcslen(idx), &sn);
         int w = sn.cx + Scale(4) + si.cx;
-        int h = Scale(30);
+        int h = Scale(g_fontSize + 10);
         RECT rc{ x, padY, x + w, padY + h };
         rects_.push_back(rc);
         x += w + gap;
@@ -90,7 +94,7 @@ void CandidateWindow::Show(const std::vector<std::wstring>& items, int page, int
     // 翻页指示区
     int tailW = (pageCount > 1) ? Scale(56) : 0;
     width_ = x - gap + padX + tailW;
-    height_ = Scale(46);
+    height_ = Scale(g_fontSize + 26);
     SelectObject(hdc, old);
     DeleteObject(fontItem); DeleteObject(fontIdx);
     ReleaseDC(hwnd_, hdc);
@@ -117,7 +121,7 @@ void CandidateWindow::Destroy() {
 int CandidateWindow::HitTest(int x, int y) const {
     for (size_t i = 0; i < rects_.size(); ++i) {
         if (x >= rects_[i].left && x <= rects_[i].right && y >= rects_[i].top && y <= rects_[i].bottom)
-            return page_ * 5 + (int)i;
+            return page_ * g_pageSize + (int)i;
     }
     return -1;
 }
@@ -153,21 +157,21 @@ void CandidateWindow::Paint(HDC hdc) {
     }
 
     SetBkMode(mem, TRANSPARENT);
-    HFONT fontItem = CreateFontW(-Scale(20), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+    HFONT fontItem = CreateFontW(-Scale(g_fontSize), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                  CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-    HFONT fontIdx = CreateFontW(-Scale(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+    HFONT fontIdx = CreateFontW(-Scale(g_fontSize * 3 / 5 > 11 ? g_fontSize * 3 / 5 : 11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                 CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
     for (size_t i = 0; i < items_.size() && i < rects_.size(); ++i) {
         const RECT& r = rects_[i];
         wchar_t idx[8];
-        int num = (int)(page_ * 5 + i + 1);
+        int num = (int)(page_ * g_pageSize + i + 1);
         wsprintfW(idx, L"%d", num);
         HGDIOBJ of = SelectObject(mem, fontIdx);
         SIZE sn{}; GetTextExtentPoint32W(mem, idx, (int)wcslen(idx), &sn);
         SetTextColor(mem, (i == 0) ? RGB(26, 115, 232) : RGB(102, 112, 133));
-        TextOutW(mem, r.left, r.top + Scale(7), idx, (int)wcslen(idx));
+        TextOutW(mem, r.left, r.top + Scale((g_fontSize - 12) / 2 + 4), idx, (int)wcslen(idx));
         SelectObject(mem, fontItem);
         SetTextColor(mem, RGB(16, 24, 40));
         TextOutW(mem, r.left + sn.cx + Scale(4), r.top, items_[i].c_str(), (int)items_[i].size());

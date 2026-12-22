@@ -27,7 +27,7 @@ Start-Sleep -Milliseconds 400
 
 Write-Host "[1/3] 复制程序与词典到 $dst ..."
 New-Item -ItemType Directory -Path (Join-Path $dst 'dict') -Force | Out-Null
-foreach ($f in @('VoiceIME-IME.dll','VoiceIME-IME-Setup.exe','VoiceIME-IME-Selftest.exe','VoiceIME.exe')) {
+foreach ($f in @('VoiceIME-IME.dll','VoiceIME-IME-Setup.exe','VoiceIME-IME-Selftest.exe','VoiceIME-Settings.exe','VoiceIME.exe')) {
     $s = Join-Path $root $f
     if (-not (Test-Path $s)) { continue }
     $d = Join-Path $dst $f
@@ -84,6 +84,17 @@ if (-not $NoStart) {
     if (Test-Path $exe) { Start-Process -FilePath $exe }
 }
 
+# 开始菜单快捷方式 → 设置界面
+try {
+    $ws = New-Object -ComObject WScript.Shell
+    $sm = $ws.CreateShortcut((Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\VoiceIME 设置.lnk'))
+    $sm.TargetPath = Join-Path $dst 'VoiceIME-Settings.exe'
+    $sm.WorkingDirectory = $dst
+    $sm.Description = 'VoiceIME 设置（模糊音 / 简拼 / 字号 / 用户词库）'
+    $sm.Save()
+} catch { }
+
 Write-Host ''
 Write-Host '安装完成：在记事本里按 Win+空格 切到「VoiceIME 自研拼音」，直接打全拼即可出候选。'
+Write-Host '设置界面：开始菜单搜「VoiceIME 设置」或双击包内 settings.bat（模糊音 / 简拼 / 渐进 / 每页候选数 / 字号 / 用户词库）'
 Write-Host '卸载：uninstall.bat；备份：backup.bat；恢复：restore.bat'

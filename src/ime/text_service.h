@@ -55,8 +55,6 @@ public:
     enum EditOp { kOpUpdate = 1, kOpCommit = 2, kOpCancel = 3, kOpInsert = 4 };
     void DoEdit(int op, const std::wstring& text, ITfContext* ctx, TfEditCookie ec);
 
-    static const int kPageSize = 5;
-
 private:
     LONG ref_ = 1;
     bool activated_ = false;
@@ -64,6 +62,10 @@ private:
     bool shiftDown_ = false, shiftAlone_ = false;
     bool composing_ = false;
     int page_ = 0;
+    EngineSettings settings_;
+    int pageSize_ = 5;
+    int fontSize_ = 20;
+    long long settingsStamp_ = -1;
 
     ITfThreadMgr* tm_ = nullptr;
     ITfSource* tmSource_ = nullptr;
@@ -78,6 +80,8 @@ private:
     CandidateWindow candWnd_;
 
     void EnsureEngine();
+    void LoadSettings();
+    void CheckSettings();
     void SetContext(ITfContext* pic);
     POINT CaretPoint() const;
     void RequestEdit(int op, const std::wstring& text, ITfContext* pic);

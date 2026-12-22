@@ -22,6 +22,8 @@ public:
 
     static void SetClickHandler(void (*fn)(int));
     static void SetWheelHandler(void (*fn)(int));
+    static void SetPageSize(int n);     // 每页候选数（3~9）
+    static void SetFontSize(int px);    // 候选字号（96dpi 基准像素，12~40）
 
 private:
     HWND hwnd_ = nullptr;

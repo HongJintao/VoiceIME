@@ -79,11 +79,42 @@ static const double kNegInf = -1e300;
 static const int kBeam = 24;          // 每个字母位置保留的最优路径数
 static const int kMaxCands = 60;      // 候选上限
 static const double kLearnDelta = 0.35;
+static const double kAbbrevPenalty = 2.6;  // 简拼命中相对全拼的降权
+static const double kPrefixPenalty = 1.2;  // 前缀补全（未打完）相对完整输入的降权
+
+// 模糊音折叠：词典 key 与用户输入走同一函数，保证一致
+std::string FoldFuzzy(const std::string& in, uint32_t m) {
+    if (m == 0 || in.empty()) return in;
+    const size_t n = in.size();
+    std::string t;
+    t.reserve(n);
+    // 第一遍：平翘舌 / 前后鼻音（长度会变短）
+    for (size_t i = 0; i < n; ) {
+        if ((m & kFuzzZhZ) && i + 1 < n && in[i] == 'z' && in[i + 1] == 'h') { t += 'z'; i += 2; continue; }
+        if ((m & kFuzzChC) && i + 1 < n && in[i] == 'c' && in[i + 1] == 'h') { t += 'c'; i += 2; continue; }
+        if ((m & kFuzzShS) && i + 1 < n && in[i] == 's' && in[i + 1] == 'h') { t += 's'; i += 2; continue; }
+        if ((m & kFuzzAnAng) && i + 2 < n && in[i] == 'a' && in[i + 1] == 'n' && in[i + 2] == 'g') { t += "an"; i += 3; continue; }
+        if ((m & kFuzzEnEng) && i + 2 < n && in[i] == 'e' && in[i + 1] == 'n' && in[i + 2] == 'g') { t += "en"; i += 3; continue; }
+        if ((m & kFuzzInIng) && i + 2 < n && in[i] == 'i' && in[i + 1] == 'n' && in[i + 2] == 'g') { t += "in"; i += 3; continue; }
+        t += in[i];
+        ++i;
+    }
+    // 第二遍：单字母替换（n/l、f/h、r/l），放在最后保证与第一遍产物一致
+    if (m & (kFuzzNL | kFuzzFH | kFuzzRL)) {
+        for (char& c : t) {
+            if (c == 'n' && (m & kFuzzNL)) c = 'l';
+            else if (c == 'f' && (m & kFuzzFH)) c = 'h';
+            else if (c == 'r' && (m & kFuzzRL)) c = 'l';
+        }
+    }
+    return t;
+}
 
 struct WordEntry {
     std::string word_utf8;
     std::wstring word;
-    std::string letters;   // 无分隔拼音字母
+    std::string letters;   // 无分隔全拼字母
+    std::string abbrev;    // 简拼：每个音节首字母（如 你好 -> "nh"）
     float freq = 1.0f;
     float userWeight = 0.0f;  // 对数域加成
     bool userWord = false;    // 用户自造词
@@ -91,86 +122,121 @@ struct WordEntry {
 
 struct ImeEngine::Impl {
     bool loaded = false;
+    EngineSettings st;
     std::vector<std::string> syllNames;
     std::unordered_map<std::string, int> syllId;
     int maxSyllLen = 6;
 
     std::vector<WordEntry> words;          // 主词典
-    std::vector<int> sortedIdx;            // 主词典按 letters 排序的下标
+    std::vector<std::string> keys;         // 每条主词典词在当前模糊音设置下的 key
+    std::vector<std::string> userKeys;     // 用户词库对应的 key
+    std::vector<int> sortedIdx;            // 主词典按 key 排序的下标
     std::vector<std::unique_ptr<WordEntry>> userWords; // 用户自造词条
     std::string userPath;
     bool userDirty = false;
     double totalFreq = 1.0;
     double logTotal = 0;
 
-    // 以 letters 排序（主词典）
-    void BuildIndex() {
+    std::unordered_map<std::string, std::vector<int>> bucket1; // 1 字母 key
+    std::unordered_map<std::string, std::vector<int>> bucket2; // >=2 字母 key，按前 2 字母分桶
+    std::unordered_map<std::string, std::vector<int>> abbrevIdx; // 简拼 -> 词 id
+
+    // 按当前模糊音设置重建 key 与索引
+    void RebuildIndex() {
+        const uint32_t mask = st.fuzzyMask;
+        keys.resize(words.size());
+        for (size_t i = 0; i < words.size(); ++i)
+            keys[i] = mask ? FoldFuzzy(words[i].letters, mask) : words[i].letters;
         sortedIdx.resize(words.size());
         for (size_t i = 0; i < words.size(); ++i) sortedIdx[i] = (int)i;
         std::sort(sortedIdx.begin(), sortedIdx.end(), [this](int a, int b) {
-            const std::string& x = words[a].letters;
-            const std::string& y = words[b].letters;
-            int c = x.compare(y);
+            int c = keys[a].compare(keys[b]);
             if (c != 0) return c < 0;
             return words[a].freq > words[b].freq;
         });
         bucket1.clear(); bucket2.clear();
         for (int id : sortedIdx) {
-            const std::string& L = words[id].letters;
-            if (L.size() == 1) bucket1[L].push_back(id);
-            else bucket2[L.substr(0, 2)].push_back(id);
+            const std::string& k = keys[id];
+            if (k.empty()) continue;
+            if (k.size() == 1) bucket1[k].push_back(id);
+            else bucket2[k.substr(0, 2)].push_back(id);
         }
+        userKeys.resize(userWords.size());
+        for (size_t i = 0; i < userWords.size(); ++i)
+            userKeys[i] = mask ? FoldFuzzy(userWords[i]->letters, mask) : userWords[i]->letters;
     }
 
     double edgeScore(const WordEntry& w) const {
         return std::log((double)w.freq + 1.0) + (double)w.userWeight - logTotal;
     }
 
-    static bool MatchAt(const std::string& letters, size_t pos, const std::string& w) {
-        if (w.empty() || pos + w.size() > letters.size()) return false;
-        return std::memcmp(letters.data() + pos, w.data(), w.size()) == 0;
+    static bool MatchAt(const std::string& text, size_t pos, const std::string& key) {
+        if (key.empty() || pos + key.size() > text.size()) return false;
+        return std::memcmp(text.data() + pos, key.data(), key.size()) == 0;
     }
 
-    std::unordered_map<std::string, std::vector<int>> bucket1; // 1 字母词
-    std::unordered_map<std::string, std::vector<int>> bucket2; // >=2 字母词，按前 2 字母分桶
-
-    // 返回从 pos 起所有可匹配的词条（主词典 + 用户词库）
-    void MatchWords(const std::string& letters, size_t pos, std::vector<int>& out) const {
+    // 返回从 pos 起所有可精确前缀匹配的词条（主词典 + 用户词库）
+    void MatchWords(const std::string& m, size_t pos, std::vector<int>& out) const {
         out.clear();
-        if (pos >= letters.size()) return;
-        auto it1 = bucket1.find(letters.substr(pos, 1));
+        if (pos >= m.size()) return;
+        auto it1 = bucket1.find(m.substr(pos, 1));
         if (it1 != bucket1.end()) {
-            for (int id : it1->second) {
-                if (MatchAt(letters, pos, words[id].letters)) out.push_back(id);
-            }
+            for (int id : it1->second)
+                if (MatchAt(m, pos, keys[id])) out.push_back(id);
         }
-        if (pos + 1 < letters.size()) {
-            auto it2 = bucket2.find(letters.substr(pos, 2));
+        if (pos + 1 < m.size()) {
+            auto it2 = bucket2.find(m.substr(pos, 2));
             if (it2 != bucket2.end()) {
-                for (int id : it2->second) {
-                    if (MatchAt(letters, pos, words[id].letters)) out.push_back(id);
-                }
+                for (int id : it2->second)
+                    if (MatchAt(m, pos, keys[id])) out.push_back(id);
             }
         }
+        const char c0 = m[pos];
         for (size_t k = 0; k < userWords.size(); ++k) {
-            if (MatchAt(letters, pos, userWords[k]->letters)) out.push_back(-(int)k - 1);
+            if (!userKeys[k].empty() && userKeys[k][0] == c0 && MatchAt(m, pos, userKeys[k]))
+                out.push_back(-(int)k - 1);
         }
     }
 
-    WordEntry& WordAt(int id) {
-        return id >= 0 ? words[id] : *userWords[-id - 1];
-    }
-    const WordEntry& WordAt(int id) const {
-        return id >= 0 ? words[id] : *userWords[-id - 1];
+    // 简拼匹配：从 pos 起，raw 的前 k 个字母等于某词的简拼
+    void MatchAbbrev(const std::string& m, size_t pos, std::vector<std::pair<int, int>>& out) const {
+        out.clear();
+        for (int k = 2; k <= 8 && pos + (size_t)k <= m.size(); ++k) {
+            auto it = abbrevIdx.find(m.substr(pos, k));
+            if (it == abbrevIdx.end()) continue;
+            int cnt = 0;
+            for (int id : it->second) {
+                out.emplace_back(id, k);
+                if (++cnt >= 200) break;  // 每个简拼最多取 200 条，防止极端拥挤
+            }
+        }
+        // 用户词库（通常几十~几百条）线性检查
+        for (size_t k = 0; k < userWords.size(); ++k) {
+            const std::string& ab = userWords[k]->abbrev;
+            if (ab.size() >= 2 && pos + ab.size() <= m.size() && MatchAt(m, pos, ab))
+                out.emplace_back(-(int)k - 1, (int)ab.size());
+        }
     }
 
-    // 最长可匹配音节长度（在 pos 处）
-    bool IsSyllableBoundary(const std::string& letters, size_t pos) const {
-        // 位置 pos 是否为合法音节起始（至少一个音节能从这里开始）
-        for (size_t len = 1; len <= (size_t)maxSyllLen && pos + len <= letters.size(); ++len) {
-            if (syllId.count(letters.substr(pos, len))) return true;
+    WordEntry& WordAt(int id) { return id >= 0 ? words[id] : *userWords[-id - 1]; }
+    const WordEntry& WordAt(int id) const { return id >= 0 ? words[id] : *userWords[-id - 1]; }
+    const std::string& KeyAt(int id) const { return id >= 0 ? keys[id] : userKeys[-id - 1]; }
+
+    // 由全拼字母串推断简拼（贪心按最长音节切分，取每个音节首字母）
+    std::string AbbrevOfLetters(const std::string& letters) const {
+        std::string ab;
+        size_t pos = 0;
+        while (pos < letters.size()) {
+            int best = 0;
+            for (int len = maxSyllLen; len >= 1; --len) {
+                if (pos + (size_t)len <= letters.size() && syllId.count(letters.substr(pos, len))) { best = len; break; }
+            }
+            if (best == 0) break;
+            ab.push_back(letters[pos]);
+            if (ab.size() > 8) { ab.clear(); break; }
+            pos += (size_t)best;
         }
-        return false;
+        return ab;
     }
 
     struct Node {
@@ -178,77 +244,154 @@ struct ImeEngine::Impl {
         int prevPos;
         int prevNode;   // 在 paths[prevPos] 中的下标
         int wordId;
-        bool operator<(const Node& o) const { return score < o.score; } // 最大堆
     };
     std::vector<std::vector<Node>> paths;
 
-    void Search(const std::string& letters, std::vector<Candidate>& out) {
+    static void Reconstruct(const std::vector<std::vector<Node>>& p, int pos, int nodeIdx, std::vector<int>* wids) {
+        while (pos > 0 && nodeIdx >= 0 && nodeIdx < (int)p[pos].size()) {
+            const Node& nd = p[pos][nodeIdx];
+            if (wids) wids->push_back(nd.wordId);
+            pos = nd.prevPos;
+            nodeIdx = nd.prevNode;
+        }
+        if (wids) std::reverse(wids->begin(), wids->end());
+    }
+
+    void Relax(int to, double ns, int pos, int pi, int wid) {
+        auto& dst = paths[to];
+        if ((int)dst.size() >= kBeam && ns <= dst.back().score) return;
+        dst.push_back(Node{ns, pos, pi, wid});
+        int k = (int)dst.size() - 1;
+        while (k > 0 && dst[k].score > dst[k - 1].score) { std::swap(dst[k], dst[k - 1]); --k; }
+        if ((int)dst.size() > kBeam) dst.pop_back();
+    }
+
+    struct Res {
+        double score;
+        std::wstring text;
+        std::vector<int> wids;
+    };
+
+    void Search(const std::string& rawLetters, std::vector<Candidate>& out) {
         out.clear();
-        const int L = (int)letters.size();
+        if (rawLetters.empty()) return;
+        const std::string m = st.fuzzyMask ? FoldFuzzy(rawLetters, st.fuzzyMask) : rawLetters;
+        const int L = (int)m.size();
         if (L == 0 || L > 64) return;
         paths.assign(L + 1, {});
-        paths[0].push_back(Node{0.0, -1, -1, 0});
+        paths[0].push_back(Node{0.0, 0, -1, 0});
+
         std::vector<int> hits;
-        std::vector<std::pair<double, std::pair<int, int>>> heap; // 局部最大堆 (score, (prevPos, prevNode))
+        std::vector<std::pair<int, int>> abHits;
         for (int pos = 0; pos < L; ++pos) {
             if (paths[pos].empty()) continue;
-            if (!IsSyllableBoundary(letters, (size_t)pos)) continue;
-            MatchWords(letters, (size_t)pos, hits);
-            if (hits.empty()) continue;
+            hits.clear();
+            MatchWords(m, (size_t)pos, hits);
+            if (st.abbrev) {
+                MatchAbbrev(m, (size_t)pos, abHits);
+                for (auto& pr : abHits) {
+                    const WordEntry& w = WordAt(pr.first);
+                    double sc = edgeScore(w) - kAbbrevPenalty;
+                    for (int pi = 0; pi < (int)paths[pos].size(); ++pi)
+                        Relax(pos + pr.second, paths[pos][pi].score + sc, pos, pi, pr.first);
+                }
+            }
             for (int wid : hits) {
                 const WordEntry& w = WordAt(wid);
-                int to = pos + (int)w.letters.size();
+                int to = pos + (int)KeyAt(wid).size();
+                if (to > L) continue;
                 double sc = edgeScore(w);
-                // 从 paths[pos] 的每个节点扩展
-                for (int pi = 0; pi < (int)paths[pos].size(); ++pi) {
-                    double ns = paths[pos][pi].score + sc;
-                    auto& dst = paths[to];
-                    if ((int)dst.size() >= kBeam && ns <= dst.back().score) continue;
-                    Node nd{ns, pos, pi, wid};
-                    dst.push_back(nd);
-                    // 保持降序（插入排序，beam 很小）
-                    int k = (int)dst.size() - 1;
-                    while (k > 0 && dst[k].score > dst[k - 1].score) { std::swap(dst[k], dst[k - 1]); --k; }
-                    if ((int)dst.size() > kBeam) dst.pop_back();
+                for (int pi = 0; pi < (int)paths[pos].size(); ++pi)
+                    Relax(to, paths[pos][pi].score + sc, pos, pi, wid);
+            }
+        }
+
+        std::vector<Res> res;
+        // 1) 完整匹配（整词 / 整句 / 简拼）
+        for (int i = 0; i < (int)paths[L].size(); ++i) {
+            Res r;
+            r.score = paths[L][i].score;
+            Reconstruct(paths, L, i, &r.wids);
+            for (int wid : r.wids) r.text += WordAt(wid).word;
+            res.push_back(std::move(r));
+        }
+        // 2) 前缀补全 / 渐进：在任意可达位置，把剩余字母当作下一个词的开头
+        if (st.prefix) {
+            std::vector<std::wstring> bestText(L + 1);
+            std::vector<char> haveText(L + 1, 0);
+            std::vector<double> topScore(L + 1, 0.0);
+            for (int p = 0; p <= L; ++p)
+                if (!paths[p].empty()) topScore[p] = paths[p][0].score;
+
+            struct TailHit { double sc; int wid; };
+            std::vector<TailHit> tail;
+            for (int pos = 0; pos < L; ++pos) {
+                if (paths[pos].empty()) continue;
+                const std::string rem = m.substr((size_t)pos);
+                auto lo = std::lower_bound(sortedIdx.begin(), sortedIdx.end(), rem,
+                    [this](int id, const std::string& v) { return keys[id] < v; });
+                int idx = (int)(lo - sortedIdx.begin());
+                tail.clear();
+                int scanned = 0;
+                for (; idx < (int)sortedIdx.size() && scanned < 20000; ++idx, ++scanned) {
+                    int id = sortedIdx[idx];
+                    const std::string& k = keys[id];
+                    if (k.size() <= rem.size()) { if (k.compare(rem) != 0) break; continue; }
+                    if (k.compare(0, rem.size(), rem) != 0) break;
+                    tail.push_back(TailHit{edgeScore(words[id]) - kPrefixPenalty, id});
+                }
+                if (tail.empty()) continue;
+                int take = std::min<int>((int)tail.size(), 24);
+                std::partial_sort(tail.begin(), tail.begin() + take, tail.end(),
+                    [](const TailHit& a, const TailHit& b) { return a.sc > b.sc; });
+                if (!haveText[pos]) {
+                    Reconstruct(paths, pos, 0, nullptr);
+                    std::vector<int> wids;
+                    Reconstruct(paths, pos, 0, &wids);
+                    for (int wid : wids) bestText[pos] += WordAt(wid).word;
+                    haveText[pos] = 1;
+                }
+                for (int t = 0; t < take; ++t) {
+                    Res r;
+                    r.score = topScore[pos] + tail[t].sc;
+                    r.text = bestText[pos] + WordAt(tail[t].wid).word;
+                    Reconstruct(paths, pos, 0, &r.wids);
+                    r.wids.push_back(tail[t].wid);
+                    res.push_back(std::move(r));
                 }
             }
         }
-        // 回溯重建
-        struct Res { double score; std::wstring text; std::string letters; std::vector<int> wids; };
-        std::vector<Res> res;
-        auto& last = paths[L];
-        for (int i = 0; i < (int)last.size(); ++i) {
-            Res r; r.score = last[i].score;
-            int p = L, ni = i;
-            std::vector<int> rev;
-            while (p > 0) {
-                const Node& nd = paths[p][ni];
-                rev.push_back(nd.wordId);
-                int pp = nd.prevPos, pn = nd.prevNode;
-                p = pp; ni = pn;
-            }
-            std::reverse(rev.begin(), rev.end());
-            for (int wid : rev) r.text += WordAt(wid).word;
-            r.letters = letters;
-            r.wids = std::move(rev);
-            res.push_back(std::move(r));
-        }
-        // 按分数排序 & 去重
+
+        // 排序 & 去重
         std::sort(res.begin(), res.end(), [](const Res& a, const Res& b) { return a.score > b.score; });
         std::vector<std::wstring> seen;
+        int limit = std::min(st.maxCands > 0 ? st.maxCands : kMaxCands, kMaxCands);
         for (auto& r : res) {
+            if (r.text.empty()) continue;
             if (std::find(seen.begin(), seen.end(), r.text) != seen.end()) continue;
             seen.push_back(r.text);
             Candidate c;
-            c.text = r.text; c.letters = r.letters; c.score = r.score; c.wordIds = r.wids;
+            c.text = r.text;
+            c.letters = rawLetters;
+            c.score = r.score;
+            c.wordIds = r.wids;
             out.push_back(std::move(c));
-            if ((int)out.size() >= kMaxCands) break;
+            if ((int)out.size() >= limit) break;
         }
     }
 };
 
 ImeEngine::ImeEngine() : p_(new Impl()) {}
 ImeEngine::~ImeEngine() { delete p_; }
+
+void ImeEngine::SetSettings(const EngineSettings& s) {
+    bool fuzzyChanged = p_->st.fuzzyMask != s.fuzzyMask;
+    p_->st = s;
+    if (!p_->loaded) return;
+    if (fuzzyChanged) p_->RebuildIndex();
+    if (!raw_.empty()) Rebuild();
+}
+const EngineSettings& ImeEngine::settings() const { return p_->st; }
 
 bool ImeEngine::Load(const std::string& dict_path, const std::string& user_path) {
     p_->userPath = user_path;
@@ -296,10 +439,13 @@ bool ImeEngine::Load(const std::string& dict_path, const std::string& user_path)
         w.word_utf8.assign(wb, wlen);
         w.word = Utf8ToWide(w.word_utf8);
         w.letters.reserve(nsyll * 5);
+        w.abbrev.reserve(nsyll);
         bool ok = true;
         for (int k = 0; k < nsyll; ++k) {
             if (ids[k] >= p_->syllNames.size()) { ok = false; break; }
-            w.letters += p_->syllNames[ids[k]];
+            const std::string& sy = p_->syllNames[ids[k]];
+            w.letters += sy;
+            if (!sy.empty()) w.abbrev.push_back(sy[0]);
         }
         if (!ok || w.letters.empty()) continue;
         w.freq = freq;
@@ -308,7 +454,14 @@ bool ImeEngine::Load(const std::string& dict_path, const std::string& user_path)
     }
     if (p_->words.empty()) return false;
     p_->logTotal = std::log(p_->totalFreq + 1.0);
-    p_->BuildIndex();
+
+    // 简拼索引（仅在加载时构建一次；与模糊音无关，简拼本身即首字母）
+    p_->abbrevIdx.clear();
+    for (size_t i = 0; i < p_->words.size(); ++i) {
+        const WordEntry& w = p_->words[i];
+        if (w.abbrev.size() >= 2 && w.abbrev.size() <= 8)
+            p_->abbrevIdx[w.abbrev].push_back((int)i);
+    }
 
     // 载入用户词库
     p_->userWords.clear();
@@ -322,19 +475,19 @@ bool ImeEngine::Load(const std::string& dict_path, const std::string& user_path)
             std::string word, letters; double wgt;
             if (!(is >> word >> letters >> wgt)) continue;
             if (letters.empty() || word.empty()) continue;
-            // 若主词典已有同词同拼音，则只记 userWeight
             bool merged = false;
-            // 线性查找用户词库（通常几百条）
             for (auto& up : p_->userWords) {
                 if (up->word_utf8 == word && up->letters == letters) { up->userWeight = (float)wgt; merged = true; break; }
             }
             if (merged) continue;
             auto up = std::make_unique<WordEntry>();
             up->word_utf8 = word; up->word = Utf8ToWide(word); up->letters = letters;
+            up->abbrev = p_->AbbrevOfLetters(letters);
             up->freq = 200.0f; up->userWeight = (float)wgt; up->userWord = true;
             p_->userWords.push_back(std::move(up));
         }
     }
+    p_->RebuildIndex();
     p_->loaded = true;
     return true;
 }
@@ -344,14 +497,10 @@ bool ImeEngine::SaveUser() {
     std::ofstream of(p_->userPath, std::ios::trunc);
     if (!of) return false;
     of << "# VoiceIME user dictionary: word<TAB>letters<TAB>weight\n";
-    // 用户自造词
-    for (auto& up : p_->userWords) {
+    for (auto& up : p_->userWords)
         of << up->word_utf8 << "\t" << up->letters << "\t" << up->userWeight << "\n";
-    }
-    // 提权过的主词典词
-    for (auto& w : p_->words) {
+    for (auto& w : p_->words)
         if (w.userWeight > 0.001f) of << w.word_utf8 << "\t" << w.letters << "\t" << w.userWeight << "\n";
-    }
     p_->userDirty = false;
     return true;
 }
@@ -363,7 +512,6 @@ void ImeEngine::Clear() {
 bool ImeEngine::Append(char c) {
     if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
     if (c == '\'') {
-        // 分隔符：仅当前面是字母且不重复时接受
         if (display_.empty() || display_.back() == '\'') return false;
         display_.push_back('\'');
         Rebuild();
@@ -401,28 +549,32 @@ void ImeEngine::Rebuild() {
 std::wstring ImeEngine::Commit(int idx) {
     if (idx < 0 || idx >= (int)cands_.size()) { Clear(); return L""; }
     Candidate c = cands_[(size_t)idx];
-    // 1) 每段词条提权
     for (int wid : c.wordIds) {
         p_->WordAt(wid).userWeight += (float)kLearnDelta;
     }
-    // 2) 多段整句且不太长：记成用户词（下次整词优先）
-    if (c.wordIds.size() >= 2 && c.letters.size() <= 16 && c.text.size() <= 12) {
+    // 多段候选/简拼选词：记成用户词（下次整词优先）
+    std::string fullLetters;
+    for (int wid : c.wordIds) fullLetters += p_->WordAt(wid).letters;
+    if (c.wordIds.size() >= 2 && fullLetters.size() <= 16 && c.text.size() <= 12 && !fullLetters.empty()) {
         bool exists = false;
         for (auto& up : p_->userWords) {
-            if (up->letters == c.letters && up->word == c.text) {
+            if (up->letters == fullLetters && up->word == c.text) {
                 up->userWeight += 1.0f; exists = true; break;
             }
         }
         for (auto& w : p_->words) {
-            if (w.letters == c.letters && w.word == c.text) {
+            if (w.letters == fullLetters && w.word == c.text) {
                 w.userWeight += 1.0f; exists = true; break;
             }
         }
         if (!exists && p_->userWords.size() < 4000) {
             auto up = std::make_unique<WordEntry>();
-            up->word_utf8 = WideToUtf8(c.text); up->word = c.text; up->letters = c.letters;
+            up->word_utf8 = WideToUtf8(c.text); up->word = c.text; up->letters = fullLetters;
+            up->abbrev = p_->AbbrevOfLetters(fullLetters);
             up->freq = 200.0f; up->userWeight = 0.8f; up->userWord = true;
             p_->userWords.push_back(std::move(up));
+            if (p_->st.fuzzyMask) p_->userKeys.push_back(FoldFuzzy(fullLetters, p_->st.fuzzyMask));
+            else p_->userKeys.push_back(fullLetters);
         }
     }
     p_->userDirty = true;

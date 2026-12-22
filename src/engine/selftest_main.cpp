@@ -113,7 +113,54 @@ int main(int argc, char** argv) {
         if (ok) ++g_pass; else ++g_fail;
     }
 
-    // 5. 性能：重复输入 2000 字母的整句
+    // 5. 渐进：未打完 / 只打前缀也出候选（v2.1）
+    ExpectAny(e, "n", "你");
+    ExpectAny(e, "nih", "你好");
+    ExpectAny(e, "zhongg", "中国");
+    ExpectAny(e, "shuruf", "输入法");
+    ExpectTop(e, "bj", "北京");
+    ExpectAny(e, "nh", "你好");
+    ExpectAny(e, "zgrm", "中国人民");
+    ExpectAny(e, "wm", "我们");
+    ExpectAny(e, "wsm", "为什么");
+
+    // 6. 模糊音（v2.1）
+    {
+        EngineSettings st = e.settings();
+        EngineSettings on = st;
+        on.fuzzyMask = kFuzzZhZ | kFuzzChC | kFuzzShS | kFuzzNL | kFuzzFH | kFuzzRL | kFuzzAnAng | kFuzzEnEng | kFuzzInIng;
+        ImeEngine f;
+        f.SetSettings(on);
+        f.Load(dict, "");
+        // 平翘舌：zong 也能出 中/重/总；si 出 是/时
+        ExpectAny(f, "zongguo", "中国");
+        ExpectAny(f, "si", "是");
+        ExpectAny(f, "cifan", "吃饭");
+        ExpectAny(f, "shuruf", "输入法");   // 简拼仍在
+        // 前后鼻音：xin 出 新/心/信（精确） 与 行/星（模糊）；xian 与 xiang 互通
+        ExpectAny(f, "xing", "新");
+        ExpectAny(f, "xian", "向");
+        // n/l：li 出 你
+        ExpectAny(f, "lihao", "你好");
+        // 关掉模糊音后精确匹配不受影响
+        f.SetSettings(st);
+        ExpectTop(f, "zhongguo", "中国");
+        f.SetSettings(on);
+        ExpectTop(f, "zhongguo", "中国");
+    }
+
+    // 7. 每页候选数等设置透传
+    {
+        EngineSettings st = e.settings();
+        st.maxCands = 20; e.SetSettings(st);
+        e.Clear(); for (const char* p = "shi"; *p; ++p) e.Append(*p);
+        bool ok = e.candidateCount() > 0 && e.candidateCount() <= 20;
+        std::printf("%s settings.maxCands=20 -> cands=%d\n", ok ? "PASS" : "FAIL", e.candidateCount());
+        if (ok) ++g_pass; else ++g_fail;
+        st.maxCands = 60; e.SetSettings(st);
+    }
+
+    // 8. 性能：重复输入 2000 字母的整句
     {
         e.Clear();
         const char* s = "jintiantianqihenhaowoxiangqugongyuanwan";

@@ -167,7 +167,52 @@ static std::wstring GetExeDir() {
 
 static std::string W2U8(const std::wstring& w) { return WideToUtf8(w); }
 
+static std::wstring SettingsPath() {
+    wchar_t appdata[MAX_PATH] = {0};
+    GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
+    std::wstring dir = std::wstring(appdata) + L"\\VoiceIME";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir + L"\\settings.ini";
+}
+
+static int IniInt(const wchar_t* key, int def, const std::wstring& path) {
+    return (int)GetPrivateProfileIntW(L"general", key, def, path.c_str());
+}
+
+void TextService::LoadSettings() {
+    std::wstring path = SettingsPath();
+    EngineSettings st;
+    st.fuzzyMask = (uint32_t)(IniInt(L"fuzzy_mask", 0, path) & 0x1FF);
+    st.abbrev = IniInt(L"abbrev", 1, path) != 0;
+    st.prefix = IniInt(L"prefix", 1, path) != 0;
+    st.maxCands = 60;
+    settings_ = st;
+    int ps = IniInt(L"page_size", 5, path);
+    if (ps < 3 || ps > 9) ps = 5;
+    pageSize_ = ps;
+    int fs = IniInt(L"font_size", 20, path);
+    if (fs < 12 || fs > 40) fs = 20;
+    fontSize_ = fs;
+    CandidateWindow::SetPageSize(pageSize_);
+    CandidateWindow::SetFontSize(fontSize_);
+    if (engineLoaded_) engine_.SetSettings(settings_);
+}
+
+// 设置界面保存 settings.ini 后无需重装/重启：每次按键比对文件修改时间，变了就热加载
+void TextService::CheckSettings() {
+    std::wstring path = SettingsPath();
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    long long stamp = 0;
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad))
+        stamp = ((long long)fad.ftLastWriteTime.dwHighDateTime << 32) | fad.ftLastWriteTime.dwLowDateTime;
+    if (stamp == settingsStamp_) return;
+    settingsStamp_ = stamp;
+    LoadSettings();
+    if (composing_ && !engine_.display().empty()) ShowCandidates();
+}
+
 void TextService::EnsureEngine() {
+    LoadSettings();
     if (engineLoaded_) return;
     wchar_t appdata[MAX_PATH] = {0};
     GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
@@ -351,11 +396,11 @@ POINT TextService::CaretPoint() const {
 void TextService::ShowCandidates() {
     int total = engine_.candidateCount();
     if (total == 0) { candWnd_.Hide(); return; }
-    int pageCount = (total + kPageSize - 1) / kPageSize;
+    int pageCount = (total + pageSize_ - 1) / pageSize_;
     if (page_ >= pageCount) page_ = pageCount - 1;
     if (page_ < 0) page_ = 0;
     std::vector<std::wstring> items;
-    for (int i = page_ * kPageSize; i < total && i < (page_ + 1) * kPageSize; ++i)
+    for (int i = page_ * pageSize_; i < total && i < (page_ + 1) * pageSize_; ++i)
         items.push_back(engine_.candidate(i).text);
     candWnd_.Show(items, page_, pageCount, page_ > 0, page_ + 1 < pageCount, CaretPoint());
 }
@@ -377,7 +422,7 @@ void TextService::OnCandidateClick(int index) {
 void TextService::OnWheel(int dir) {
     if (!composing_) return;
     int total = engine_.candidateCount();
-    int pageCount = (total + kPageSize - 1) / kPageSize;
+    int pageCount = (total + pageSize_ - 1) / pageSize_;
     int np = page_ + dir;
     if (np >= 0 && np < pageCount) { page_ = np; ShowCandidates(); }
 }
@@ -448,6 +493,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPara
     if (!pic) return S_OK;
 
     EnsureEngine();
+    CheckSettings();
 
     if (!composing_) {
         if (!chineseMode_) return S_OK;
@@ -499,7 +545,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPara
     bool shiftHeld = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
     if (k == VK_SPACE) {
         if (engine_.candidateCount() > 0) {
-            CommitIndex(pic, std::min(page_ * kPageSize, engine_.candidateCount() - 1));
+            CommitIndex(pic, std::min(page_ * pageSize_, engine_.candidateCount() - 1));
         } else {
             // 无候选：把拼音字母原样上屏（与多数输入法一致）
             std::wstring raw = Utf8ToWide(engine_.display());
@@ -529,7 +575,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPara
         return S_OK;
     }
     if (k >= '1' && k <= '9' && !shiftHeld) {
-        int idx = page_ * kPageSize + (int)(k - '1');
+        int idx = page_ * pageSize_ + (int)(k - '1');
         if (idx < engine_.candidateCount()) CommitIndex(pic, idx);
         *pfEaten = TRUE;
         return S_OK;
@@ -541,7 +587,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPara
     }
     if (k == VK_RIGHT || k == VK_NEXT) {
         int total = engine_.candidateCount();
-        if ((page_ + 1) * kPageSize < total) { ++page_; ShowCandidates(); }
+        if ((page_ + 1) * pageSize_ < total) { ++page_; ShowCandidates(); }
         *pfEaten = TRUE;
         return S_OK;
     }
@@ -550,7 +596,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPara
         wchar_t pk[2];
         if (MapPunct(k, pk)) {
             std::wstring text;
-            if (engine_.candidateCount() > 0) text = engine_.Commit(std::min(page_ * kPageSize, engine_.candidateCount() - 1));
+            if (engine_.candidateCount() > 0) text = engine_.Commit(std::min(page_ * pageSize_, engine_.candidateCount() - 1));
             else text = Utf8ToWide(engine_.display());
             engine_.Clear();
             composing_ = false;
