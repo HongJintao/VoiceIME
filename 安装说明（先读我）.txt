@@ -1,0 +1,20 @@
+VoiceIME v1.1.0 —— 本地离线语音输入（Windows 10/11 x64）
+
+【安装】
+1. 先把整个压缩包解压到任意目录（不要只拖出 exe，模型和 DLL 要和 VoiceIME.exe 放在一起）。
+2. 双击 install.bat，按提示允许管理员权限；跟着 Nova 星语安装向导点完（推荐全拼）。
+3. 屏幕顶部出现 VoiceIME 悬浮条即可使用。
+
+【用法】
+- 点悬浮条「点按说话」或按 Ctrl+Alt+S：按一次开始，再按一次结束并上屏。
+- 点「持续监听」或按 Ctrl+Alt+C：一直听，说话停顿约 1 秒自动断句上屏；再按关闭。
+- 拖动空白处移动悬浮条；点 × 收起，双击托盘图标恢复。
+- 拼音打字：切到「Nova 星语」输入法；单按 Shift 切中英文。
+- 自检：双击 VoiceIME\selftest.bat，出现一行中文即可。
+
+【备份 / 迁移 / 卸载】
+- backup.bat 备份到桌面 zip；restore.bat 恢复或迁移到新电脑；uninstall.bat 卸载语音条。
+
+【说明】
+- 全程本地运行，不联网。未签名程序，SmartScreen 选「更多信息 → 仍要运行」。
+- 详细文档与源码：https://github.com/HongJintao/VoiceIME
