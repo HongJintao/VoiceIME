@@ -8,6 +8,8 @@ No internet · No login · No subscription · No per-minute billing · No Electr
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](#)
 [![100% Local](https://img.shields.io/badge/100%25-Local%20%26%20Offline-2ea44f)](#)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/HongJintao/VoiceIME?style=flat-square&color=2ea44f)](https://github.com/HongJintao/VoiceIME/releases)
+[![Downloads](https://img.shields.io/github/downloads/HongJintao/VoiceIME/total?style=flat-square)](https://github.com/HongJintao/VoiceIME/releases)
 
 [中文 README](README.md)
 
@@ -28,12 +30,18 @@ It ships alongside **Nova (星语)**, an open-source Rime-based Pinyin IME power
 
 ## Quick start (Windows 10 / 11 x64)
 
-1. Download [VoiceIME-win-x64-v1.1.0.zip](https://aka.doubaocdn.com/s/PcAoTVSXup) (~300 MB, MD5 `10a0c85839864296d83a8278576414b2`)
+1. Download [VoiceIME-win-x64-v1.1.0.zip](https://github.com/HongJintao/VoiceIME/releases/download/v1.1.0/VoiceIME-win-x64-v1.1.0.zip) from [Releases](https://github.com/HongJintao/VoiceIME/releases) (~300 MB, MD5 `10a0c85839864296d83a8278576414b2`)
 2. Extract the **whole** archive (keep models and DLLs next to `VoiceIME.exe`)
 3. Run `install.bat` → follow the Nova installer → the floating bar appears at the top of your screen
 4. Press `Ctrl+Alt+S` (tap-to-talk) or `Ctrl+Alt+C` (continuous listening) and start speaking
 
 > Unsigned binary: Windows SmartScreen may warn — click “More info” → “Run anyway”.
+
+## Screenshots
+
+| Idle | Tap-to-talk | Continuous listening |
+|:---:|:---:|:---:|
+| ![idle](assets/screenshots/idle.png) | ![tap-to-talk](assets/screenshots/point-click.png) | ![continuous](assets/screenshots/continuous.png) |
 
 ## Tech stack
 
