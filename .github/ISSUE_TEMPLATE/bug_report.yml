@@ -1,0 +1,45 @@
+name: 🐞 Bug 反馈
+id: bug_report
+description: 用着不对劲？把现象、日志和系统信息发过来
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量附上 `VoiceIME\\voiceime.log` 的内容（在安装目录或 `%LOCALAPPDATA%\\Programs\\VoiceIME`）。
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么
+      description: 现象 + 复现步骤
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: VoiceIME 版本 / 安装包
+      placeholder: v1.1.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 系统版本 & CPU
+      placeholder: Windows 11 23H2 / i5-13450HX
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: 出问题的模式
+      options:
+        - 点按说话
+        - 持续监听
+        - 安装 / 卸载 / 备份 / 恢复
+        - 拼音输入法（Nova 星语）
+        - 其它
+  - type: textarea
+    id: log
+    attributes:
+      label: voiceime.log（可选但很有用）
+      render: text

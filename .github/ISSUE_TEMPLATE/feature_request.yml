@@ -1,0 +1,34 @@
+name: 💡 功能建议
+id: feature_request
+description: 希望 VoiceIME 增加什么能力？
+title: "[Feature] "
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: 你想要的功能
+      description: 它解决什么场景 / 痛点？
+    validations:
+      required: true
+  - type: textarea
+    id: alt
+    attributes:
+      label: 你现在的替代办法（可选）
+  - type: dropdown
+    id: area
+    attributes:
+      label: 所属模块
+      options:
+        - 语音识别 / 悬浮条
+        - 标点 / 热词 / 文本后处理
+        - 热键 / 录音设备
+        - 安装 / 备份 / 迁移
+        - 拼音输入法（Nova）
+        - 文档 / 其它
+  - type: checkboxes
+    id: pr
+    attributes:
+      label: 参与意愿
+      options:
+        - label: 我可以帮忙测试
+        - label: 我可以提 PR 实现它

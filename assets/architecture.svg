@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="380" viewBox="0 0 1280 380" role="img" aria-label="VoiceIME 架构图">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#7f93b8"/>
+    </marker>
+    <style>
+      .t { font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif; }
+      .box { fill: #131a2e; stroke: #38507f; stroke-width: 1.5; rx: 14; }
+      .box2 { fill: #102a24; stroke: #2c7a6a; stroke-width: 1.5; rx: 14; }
+      .lbl { fill: #e8edf7; font-size: 19px; font-weight: 600; }
+      .sub { fill: #9fb0cc; font-size: 15px; }
+      .cap { fill: #7f93b8; font-size: 15px; letter-spacing: 2px; }
+      .ln { stroke: #7f93b8; stroke-width: 1.8; fill: none; marker-end: url(#ar); }
+    </style>
+  </defs>
+  <rect width="1280" height="380" rx="24" fill="#0b1020"/>
+
+  <text x="40" y="44" class="t cap">VOICEIME 数据流 / ARCHITECTURE</text>
+
+  <!-- audio lane -->
+  <rect class="t box" x="30" y="70" width="180" height="92"/>
+  <text x="120" y="108" text-anchor="middle" class="t lbl">麦克风</text>
+  <text x="120" y="134" text-anchor="middle" class="t sub">默认设备 / 立体声混音</text>
+
+  <rect class="t box" x="246" y="70" width="210" height="92"/>
+  <text x="351" y="108" text-anchor="middle" class="t lbl">waveIn 采集线程</text>
+  <text x="351" y="134" text-anchor="middle" class="t sub">16 kHz PCM · 60 ms 块</text>
+
+  <rect class="t box" x="492" y="70" width="330" height="92"/>
+  <text x="657" y="104" text-anchor="middle" class="t lbl">识别线程 · sherpa-onnx</text>
+  <text x="657" y="130" text-anchor="middle" class="t sub">流式 Zipformer 中文 int8 · CPU 2 线程</text>
+  <text x="657" y="152" text-anchor="middle" class="t sub">边说边出字 · endpoint 自动断句</text>
+
+  <rect class="t box" x="858" y="70" width="206" height="92"/>
+  <text x="961" y="108" text-anchor="middle" class="t lbl">文本后处理</text>
+  <text x="961" y="134" text-anchor="middle" class="t sub">热词缓存替换 · 句末「。」</text>
+
+  <rect class="t box" x="1100" y="70" width="150" height="92"/>
+  <text x="1175" y="108" text-anchor="middle" class="t lbl">上屏</text>
+  <text x="1175" y="134" text-anchor="middle" class="t sub">SendInput Unicode</text>
+
+  <line class="ln" x1="210" y1="116" x2="244" y2="116"/>
+  <line class="ln" x1="456" y1="116" x2="490" y2="116"/>
+  <line class="ln" x1="822" y1="116" x2="856" y2="116"/>
+  <line class="ln" x1="1064" y1="116" x2="1098" y2="116"/>
+
+  <!-- control lane -->
+  <rect class="t box2" x="30" y="226" width="300" height="96"/>
+  <text x="180" y="264" text-anchor="middle" class="t lbl">悬浮条 UI（Win32 / GDI）</text>
+  <text x="180" y="290" text-anchor="middle" class="t sub">置顶 · 不抢焦点 · 可拖动 / 收起</text>
+
+  <rect class="t box2" x="362" y="226" width="286" height="96"/>
+  <text x="505" y="264" text-anchor="middle" class="t lbl">全局热键 RegisterHotKey</text>
+  <text x="505" y="290" text-anchor="middle" class="t sub">Ctrl+Alt+S 点按 · Ctrl+Alt+C 监听</text>
+
+  <rect class="t box2" x="680" y="226" width="300" height="96"/>
+  <text x="830" y="264" text-anchor="middle" class="t lbl">状态机：待机 / 点按 / 持续监听</text>
+  <text x="830" y="290" text-anchor="middle" class="t sub">命令队列 + 音频队列（互斥锁/条件变量）</text>
+
+  <line class="ln" x1="330" y1="274" x2="360" y2="274"/>
+  <line class="ln" x1="648" y1="274" x2="678" y2="274"/>
+  <path class="ln" d="M830 226 C 830 186, 657 186, 657 164"/>
+
+  <text x="1024" y="262" class="t sub">partial 文本实时预览</text>
+  <text x="1024" y="286" class="t sub">← 识别线程回写 UI</text>
+
+  <text x="40" y="356" class="t sub">配置：config.ini（热键 / 线程数 / 上屏方式 / auto_punct / endpoint_silence / input_device） · hotwords.txt（改完即生效）</text>
+</svg>
