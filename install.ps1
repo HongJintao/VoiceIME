@@ -1,108 +1,89 @@
-﻿# VoiceIME 一键安装（Windows 10/11 x64）
-# 做三件事：1) 安装 Nova 星语输入法（Rime + 本地 GPT-2 选词，若尚未安装）
-#           2) 复制 VoiceIME 语音条到 %LOCALAPPDATA%\Programs\VoiceIME，建快捷方式、开机自启
-#           3) 启动 VoiceIME 语音条
-param([switch]$Elevated, [switch]$NoNova, [switch]$NoStart)
-
+﻿# VoiceIME v2 全自研拼音输入法 · 一键安装 / 升级
+# 组成：自研 TSF 文本服务 VoiceIME-IME.dll + 自研拼音引擎 + 词典 dict\dictionary.bin（+ 可选语音条 VoiceIME.exe）
+param([switch]$Elevated, [switch]$NoActivate, [switch]$NoStart)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 
-# 需要管理员权限（安装输入法 / 写注册表）；没有就请求 UAC 提权后重跑
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
-    Write-Host '需要管理员权限，正在请求提升（请在弹出的窗口点“是”）...'
-    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Elevated')
-    if ($NoNova)  { $argList += '-NoNova' }
-    if ($NoStart) { $argList += '-NoStart' }
+    Write-Host '需要管理员权限，正在请求提升（在弹出的窗口点“是”）...'
+    $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',"`"$PSCommandPath`"",'-Elevated')
+    if ($NoActivate) { $argList += '-NoActivate' }
+    if ($NoStart)    { $argList += '-NoStart' }
     $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -PassThru -ArgumentList $argList
     $p.WaitForExit()
     exit $p.ExitCode
 }
 
-Write-Host '===== VoiceIME 安装 ====='
-
-# ---------- 1) Nova 星语输入法（拼音 + 本地小模型选词） ----------
-if (-not $NoNova) {
-    $novaSetup = Join-Path $root 'Nova-1.0.6.2-installer.exe'
-    $novaUserDir = Join-Path $env:APPDATA 'Nova'
-    if (Test-Path $novaUserDir) {
-        Write-Host '[1/4] 检测到已安装 Nova 星语（%APPDATA%\Nova），跳过。'
-    } elseif (Test-Path $novaSetup) {
-        Write-Host '[1/4] 即将启动 Nova 星语安装向导，请按向导完成安装（可选全拼 / 双拼）。'
-        Start-Process -FilePath $novaSetup -Wait
-    } else {
-        Write-Host '[1/4] 未找到 Nova 安装包，跳过（仍可单独使用语音输入）。'
-    }
-} else {
-    Write-Host '[1/4] 按参数要求跳过 Nova 安装。'
-}
-
-# ---------- 2) 复制 VoiceIME 到用户目录 ----------
-$src = Join-Path $root 'VoiceIME'
+$Tip = '0804:{7C3E9A21-5B41-4F0D-9E62-1A2B3C4D5E6F}{7C3E9A22-5B41-4F0D-9E62-1A2B3C4D5E70}'
 $dst = Join-Path $env:LOCALAPPDATA 'Programs\VoiceIME'
-if (-not (Test-Path (Join-Path $src 'VoiceIME.exe'))) {
-    Write-Host '错误：安装包不完整，缺少 VoiceIME\VoiceIME.exe'
-    exit 1
+$srcDll = Join-Path $root 'VoiceIME-IME.dll'
+if (-not (Test-Path $srcDll)) { Write-Host "错误：安装包不完整，缺少 $srcDll"; exit 1 }
+if (-not (Test-Path (Join-Path $root 'dict\dictionary.bin'))) { Write-Host '错误：安装包不完整，缺少 dict\dictionary.bin'; exit 1 }
+
+Write-Host '===== VoiceIME v2 安装 ====='
+Get-Process VoiceIME -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Milliseconds 400
+
+Write-Host "[1/3] 复制程序与词典到 $dst ..."
+New-Item -ItemType Directory -Path (Join-Path $dst 'dict') -Force | Out-Null
+foreach ($f in @('VoiceIME-IME.dll','VoiceIME-IME-Setup.exe','VoiceIME-IME-Selftest.exe','VoiceIME.exe')) {
+    $s = Join-Path $root $f
+    if (-not (Test-Path $s)) { continue }
+    $d = Join-Path $dst $f
+    try { Copy-Item $s $d -Force -ErrorAction Stop }
+    catch {
+        # 旧 DLL 正被资源管理器 / 记事本等进程占用：同卷改名让位后再复制
+        $old = "$d.old"
+        Remove-Item $old -Force -ErrorAction SilentlyContinue
+        try { [IO.File]::Move($d, $old); Copy-Item $s $d -Force -ErrorAction Stop }
+        catch { Write-Host "  警告：$f 被占用，未能覆盖（请注销或重启后再运行 install.ps1）" }
+    }
+}
+Copy-Item (Join-Path $root 'dict\dictionary.bin') (Join-Path $dst 'dict\dictionary.bin') -Force
+# 语音条（完整包内为 VoiceIME\ 子目录）：程序、模型、DLL 拷进 $dst；已有 config.ini / hotwords.txt 不覆盖
+$voiceDir = Join-Path $root 'VoiceIME'
+if (Test-Path (Join-Path $voiceDir 'VoiceIME.exe')) {
+    $vdst = Join-Path $dst 'VoiceIME'
+    New-Item -ItemType Directory -Path $vdst -Force | Out-Null
+    Get-ChildItem $voiceDir -Force | ForEach-Object {
+        if ($_.Name -in @('config.ini','hotwords.txt') -and (Test-Path (Join-Path $vdst $_.Name))) { return }
+        Copy-Item $_.FullName (Join-Path $vdst $_.Name) -Recurse -Force
+    }
+}
+foreach ($f in @('config.ini','hotwords.txt')) {
+    $s = Join-Path $root $f
+    if (Test-Path $s) {
+        $d = Join-Path $dst $f
+        if (-not (Test-Path $d)) { Copy-Item $s $d -Force }
+    }
 }
 
-# 升级时保留用户已有配置 / 热词
-$cfgBak = Join-Path $env:TEMP 'voiceime_old_config.ini'
-$hwBak  = Join-Path $env:TEMP 'voiceime_old_hotwords.txt'
-Remove-Item $cfgBak, $hwBak -Force -ErrorAction SilentlyContinue
-if (Test-Path $dst) {
-    Get-Process VoiceIME -ErrorAction SilentlyContinue | Stop-Process -Force
-    Start-Sleep -Milliseconds 600
-    if (Test-Path (Join-Path $dst 'config.ini'))   { Copy-Item (Join-Path $dst 'config.ini')   $cfgBak -Force }
-    if (Test-Path (Join-Path $dst 'hotwords.txt')) { Copy-Item (Join-Path $dst 'hotwords.txt') $hwBak  -Force }
-}
+Write-Host '[2/3] 注册并激活 TSF 文本服务 ...'
+$setup = Join-Path $dst 'VoiceIME-IME-Setup.exe'
+& $setup register (Join-Path $dst 'VoiceIME-IME.dll')
+if ($LASTEXITCODE -ne 0) { Write-Host "注册失败（退出码 $LASTEXITCODE）"; exit $LASTEXITCODE }
 
-Write-Host "[2/4] 复制程序与模型到 $dst ..."
-New-Item -ItemType Directory -Path $dst -Force | Out-Null
-$robolog = Join-Path $env:TEMP 'voiceime_robocopy.log'
-& robocopy $src $dst /E /NFL /NDL /NJH /NJS /NP /R:2 /W:1 /LOG:$robolog | Out-Null
-if ($LASTEXITCODE -ge 8) {
-    Write-Host "错误：复制文件失败（robocopy code=$LASTEXITCODE），详见 $robolog"
-    exit 1
-}
-if (Test-Path $cfgBak) { Copy-Item $cfgBak (Join-Path $dst 'config.ini')   -Force }
-if (Test-Path $hwBak)  { Copy-Item $hwBak  (Join-Path $dst 'hotwords.txt') -Force }
-Remove-Item $cfgBak, $hwBak -Force -ErrorAction SilentlyContinue
-
-# ---------- 3) 快捷方式 + 开机自启 ----------
-$exe = Join-Path $dst 'VoiceIME.exe'
-$ws = New-Object -ComObject WScript.Shell
-try {
-    $startLnk = Join-Path ([Environment]::GetFolderPath('StartMenu')) 'VoiceIME 语音输入.lnk'
-    $s = $ws.CreateShortcut($startLnk)
-    $s.TargetPath = $exe
-    $s.WorkingDirectory = $dst
-    $s.Description = 'VoiceIME 本地语音输入条'
-    $s.Save()
-    $deskLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'VoiceIME 语音输入.lnk'
-    $d = $ws.CreateShortcut($deskLnk)
-    $d.TargetPath = $exe
-    $d.WorkingDirectory = $dst
-    $d.Description = 'VoiceIME 本地语音输入条'
-    $d.Save()
-} catch {
-    Write-Host ('  创建快捷方式失败（不影响使用）: ' + $_.Exception.Message)
-}
-Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'VoiceIME' -Value ('"' + $exe + '"')
-Write-Host '[3/4] 已创建快捷方式，并设置开机自启（HKCU Run）。'
-
-# ---------- 4) 启动 ----------
-if (-not $NoStart) {
-    Write-Host '[4/4] 启动 VoiceIME ...'
-    Start-Process -FilePath $exe -WorkingDirectory $dst
+$langs = Get-WinUserLanguageList
+$zh = $langs | Where-Object { $_.LanguageTag -eq 'zh-Hans-CN' } | Select-Object -First 1
+if ($zh) {
+    if (-not ($zh.InputMethodTips -contains $Tip)) {
+        $zh.InputMethodTips.Add($Tip)
+        Set-WinUserLanguageList $langs -Force
+        Write-Host '  已把「VoiceIME 自研拼音」加入中文输入法列表'
+    } else { Write-Host '  输入法列表已包含 VoiceIME' }
 } else {
-    Write-Host '[4/4] 按参数要求不自动启动。'
+    Write-Host '  警告：用户语言列表缺少 zh-Hans-CN，未加入输入法列表（可手动添加中文后再运行本脚本）'
+}
+if (-not $NoActivate) { & $setup activate }
+
+Write-Host '[3/3] 启动语音条 ...'
+if (-not $NoStart) {
+    $exe = Join-Path $dst 'VoiceIME\VoiceIME.exe'
+    if (-not (Test-Path $exe)) { $exe = Join-Path $dst 'VoiceIME.exe' }
+    if (Test-Path $exe) { Start-Process -FilePath $exe }
 }
 
 Write-Host ''
-Write-Host '安装完成！'
-Write-Host ' - 屏幕顶部会出现 VoiceIME 语音条（置顶、可拖动）。'
-Write-Host ' - 默认热键：Ctrl+Alt+S 点按说一句；Ctrl+Alt+C 开/关持续监听。'
-Write-Host ' - 拼音打字：在任务栏输入法列表里选 “Nova 星语”（若刚装完看不到，注销重新登录一次）。'
-Write-Host ' - 说明书：README.md（在安装包根目录，也在 VoiceIME 程序目录里）。'
-Write-Host ''
-Read-Host '按回车键退出'
+Write-Host '安装完成：在记事本里按 Win+空格 切到「VoiceIME 自研拼音」，直接打全拼即可出候选。'
+Write-Host '卸载：uninstall.bat；备份：backup.bat；恢复：restore.bat'

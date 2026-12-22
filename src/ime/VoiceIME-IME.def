@@ -1,0 +1,4 @@
+LIBRARY VoiceIME-IME
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow   PRIVATE
