@@ -1,1 +1,1223 @@
-PLACEHOLDER
+// VoiceIME — 本地语音输入悬浮条（Win32 + sherpa-onnx 流式识别）
+// 功能：
+//   - 置顶悬浮条：点按说话 / 持续监听 两种模式 + 状态显示，可拖动
+//   - 全局热键：点按说话 (默认 Ctrl+Alt+S)，持续监听开关 (默认 Ctrl+Alt+C)
+//   - 本地离线流式识别（sherpa-onnx streaming zipformer 中文 int8 模型）
+//   - SendInput Unicode 上屏（或剪贴板粘贴，可配置）
+//   - 热词/替换表 hotwords.txt
+//   - 托盘图标（显示 / 打开数据目录 / 退出）
+//   - 单实例
+//   - v1.1：热词表按修改时间缓存、句末自动补标点、断句静音可配置、点按模式实时预览
+// 编译：见 build.sh（llvm-mingw 交叉编译）
+
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
+#define WIN32_LEAN_AND_MEAN
+
+#include <windows.h>
+#include <shellapi.h>
+#include <mmsystem.h>
+
+#include <string>
+#include <vector>
+#include <deque>
+#include <mutex>
+#include <condition_variable>
+#include <atomic>
+#include <thread>
+#include <cstdio>
+#include <cstdarg>
+#include <cstring>
+#include <cwchar>
+#include <cmath>
+#include <algorithm>
+
+#include "sherpa-onnx/c-api/c-api.h"
+
+// ---------------------------------------------------------------- constants
+static const wchar_t* kWndClass  = L"VoiceIME_FloatingBar";
+static const wchar_t* kAppTitle  = L"VoiceIME 本地语音输入";
+static const wchar_t* kModelDirRel = L"\\models\\sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30\\";
+
+static const UINT WM_APP_UPDATE = WM_APP + 1;
+static const UINT WM_APP_SHOW   = WM_APP + 2;
+static const UINT WM_TRAYICON   = WM_APP + 20;
+
+enum BarState { ST_IDLE = 0, ST_POINT = 1, ST_CONT = 2, ST_BUSY = 3 };
+enum BarCmd   { CMD_POINT_START = 1, CMD_POINT_STOP = 2, CMD_CONT_START = 3, CMD_CONT_STOP = 4 };
+enum HotkeyId { HK_POINT = 1, HK_CONT = 2 };
+enum TimerId  { TIMER_TOPMOST = 2 };
+
+// ---------------------------------------------------------------- globals
+static HINSTANCE g_inst = nullptr;
+static HWND      g_hwnd = nullptr;
+static HICON     g_icon = nullptr;
+static HANDLE    g_singleMutex = nullptr;
+static UINT      g_wmTaskbarCreated = 0;
+
+static std::wstring g_exeDir;
+static std::wstring g_iniPath;
+static std::wstring g_logPath;
+static std::wstring g_hotwordsPath;
+
+static float g_scale = 1.0f;
+static HFONT g_font = nullptr;
+static HFONT g_fontBold = nullptr;
+
+static std::atomic<int>   g_state{ST_IDLE};
+static std::atomic<bool>  g_modelReady{false};
+static std::atomic<bool>  g_quit{false};
+
+static std::mutex    g_uiMu;
+static std::wstring  g_partial;      // 当前未上屏的识别文本（预览）
+static std::wstring  g_errorText;    // 状态栏错误信息
+
+// config
+static std::wstring g_hotkeyPointStr = L"Ctrl+Alt+S";
+static std::wstring g_hotkeyContStr  = L"Ctrl+Alt+C";
+static UINT g_hotkeyPointMod = MOD_CONTROL | MOD_ALT, g_hotkeyPointVk = 'S';
+static UINT g_hotkeyContMod  = MOD_CONTROL | MOD_ALT, g_hotkeyContVk  = 'C';
+static int  g_threads = 2;
+static int  g_inputDevice = -1;   // waveIn 设备索引；-1 = WAVE_MAPPER（系统默认录音设备）
+static bool g_clipboardMode = false;
+static bool g_appendSpace = false;
+static bool g_autoPunct = true;          // 句末无标点时自动补「。」
+static float g_endpointSilence = 0.8f;   // 持续监听：静音多少秒后自动断句
+
+// command / audio queues (worker <-> recorder / UI)
+static std::mutex              g_mu;
+static std::condition_variable g_cv;
+static std::deque<int>         g_cmds;
+static std::deque<std::vector<float>> g_audioQ;
+
+// recorder state
+static std::mutex              g_recMu;
+static std::condition_variable g_recCv;
+static bool g_recWant = false;
+static bool g_recActive = false;
+
+// recognizer (worker thread only)
+static const SherpaOnnxOnlineRecognizer* g_recognizer = nullptr;
+static const SherpaOnnxOnlineStream*     g_stream = nullptr;
+
+// drag state (UI thread only)
+static bool  g_dragging = false;
+static POINT g_dragOffset = {0, 0};
+
+// ---------------------------------------------------------------- utils
+static std::string WideToUtf8(const std::wstring& w) {
+    if (w.empty()) return std::string();
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    std::string s((size_t)n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+static std::wstring Utf8ToWide(const char* p, int len = -1) {
+    if (!p) return std::wstring();
+    if (len < 0) len = (int)strlen(p);
+    if (len == 0) return std::wstring();
+    int n = MultiByteToWideChar(CP_UTF8, 0, p, len, nullptr, 0);
+    std::wstring w((size_t)n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, p, len, w.data(), n);
+    return w;
+}
+
+static void TrimInPlace(std::wstring& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == L' ' || s[a] == L'\t' || s[a] == L'\r' || s[a] == L'\n')) a++;
+    while (b > a && (s[b - 1] == L' ' || s[b - 1] == L'\t' || s[b - 1] == L'\r' || s[b - 1] == L'\n')) b--;
+    s = s.substr(a, b - a);
+}
+
+static inline int S(int v) { return (int)(v * g_scale + 0.5f); }
+
+static void Log(const wchar_t* fmt, ...) {
+    wchar_t buf[2048];
+    buf[0] = 0;
+    va_list ap;
+    va_start(ap, fmt);
+    vswprintf(buf, 2047, fmt, ap);
+    buf[2047] = 0;
+    va_end(ap);
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    std::string u = WideToUtf8(buf);
+    FILE* f = _wfopen(g_logPath.c_str(), L"ab");
+    if (f) {
+        fprintf(f, "[%04d-%02d-%02d %02d:%02d:%02d] %s\n",
+                st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, u.c_str());
+        fclose(f);
+    }
+}
+
+// ---------------------------------------------------------------- config
+static std::wstring IniStr(const wchar_t* sec, const wchar_t* key, const wchar_t* def) {
+    wchar_t buf[512];
+    buf[0] = 0;
+    GetPrivateProfileStringW(sec, key, def, buf, 511, g_iniPath.c_str());
+    return std::wstring(buf);
+}
+
+static int IniInt(const wchar_t* sec, const wchar_t* key, int def) {
+    return (int)GetPrivateProfileIntW(sec, key, def, g_iniPath.c_str());
+}
+
+static void IniWriteStr(const wchar_t* sec, const wchar_t* key, const wchar_t* val) {
+    WritePrivateProfileStringW(sec, key, val, g_iniPath.c_str());
+}
+
+static void IniWriteInt(const wchar_t* sec, const wchar_t* key, int val) {
+    wchar_t buf[32];
+    swprintf(buf, 32, L"%d", val);
+    WritePrivateProfileStringW(sec, key, buf, g_iniPath.c_str());
+}
+
+static void EnsureDefaultConfig() {
+    if (GetFileAttributesW(g_iniPath.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+    IniWriteStr(L"general", L"point_hotkey", L"Ctrl+Alt+S");
+    IniWriteStr(L"general", L"continuous_hotkey", L"Ctrl+Alt+C");
+    IniWriteInt(L"general", L"threads", 2);
+    IniWriteStr(L"general", L"paste_mode", L"sendinput");   // sendinput | clipboard
+    IniWriteInt(L"general", L"append_space", 0);
+    IniWriteInt(L"general", L"auto_punct", 1);             // 1 = 句末没标点时自动补「。」；0 = 关闭
+    IniWriteStr(L"general", L"endpoint_silence", L"0.8"); // 持续监听：静音多少秒后自动断句
+    IniWriteInt(L"general", L"input_device", -1);        // -1 = 系统默认录音设备；启动日志会列出可用索引
+    IniWriteInt(L"window", L"x", -999999);
+    IniWriteInt(L"window", L"y", -999999);
+}
+
+static bool ParseHotkey(const std::wstring& spec, UINT& mods, UINT& vk) {
+    mods = 0;
+    vk = 0;
+    std::wstring s = spec;
+    TrimInPlace(s);
+    size_t start = 0;
+    while (start <= s.size()) {
+        size_t pos = s.find(L'+', start);
+        std::wstring tok = (pos == std::wstring::npos) ? s.substr(start) : s.substr(start, pos - start);
+        TrimInPlace(tok);
+        std::wstring up;
+        for (wchar_t c : tok) up.push_back((wchar_t)towupper(c));
+        if (up == L"CTRL" || up == L"CONTROL") mods |= MOD_CONTROL;
+        else if (up == L"ALT") mods |= MOD_ALT;
+        else if (up == L"SHIFT") mods |= MOD_SHIFT;
+        else if (up == L"WIN") mods |= MOD_WIN;
+        else if (up == L"SPACE") vk = VK_SPACE;
+        else if (up.size() == 1) vk = (UINT)up[0];
+        else if (up.size() >= 2 && up[0] == L'F') {
+            int n = _wtoi(up.c_str() + 1);
+            if (n >= 1 && n <= 24) vk = VK_F1 + (UINT)(n - 1);
+        }
+        if (pos == std::wstring::npos) break;
+        start = pos + 1;
+    }
+    return vk != 0;
+}
+
+// ---------------------------------------------------------------- recorder thread
+static void FlushAudioQueue() {
+    std::lock_guard<std::mutex> l(g_mu);
+    g_audioQ.clear();
+}
+
+static void RecorderStart() {
+    {
+        std::lock_guard<std::mutex> l(g_recMu);
+        g_recWant = true;
+    }
+    g_recCv.notify_one();
+}
+
+static void RecorderStop() {
+    {
+        std::lock_guard<std::mutex> l(g_recMu);
+        g_recWant = false;
+    }
+    // 等录音线程真正停掉（最多 ~400ms），避免上一句的尾巴混进下一句
+    for (int i = 0; i < 40; i++) {
+        bool active;
+        {
+            std::lock_guard<std::mutex> l(g_recMu);
+            active = g_recActive;
+        }
+        if (!active) break;
+        Sleep(10);
+    }
+    FlushAudioQueue();
+}
+
+static void RecorderThread() {
+    const int BUF_SAMPLES = 960;  // 60ms @16k
+    const int NBUF = 4;
+
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lk(g_recMu);
+            g_recCv.wait(lk, [] { return g_recWant || g_quit.load(); });
+            if (g_quit.load()) break;
+        }
+
+        WAVEFORMATEX wfx;
+        memset(&wfx, 0, sizeof(wfx));
+        wfx.wFormatTag = WAVE_FORMAT_PCM;
+        wfx.nChannels = 1;
+        wfx.nSamplesPerSec = 16000;
+        wfx.wBitsPerSample = 16;
+        wfx.nBlockAlign = 2;
+        wfx.nAvgBytesPerSec = 32000;
+        wfx.cbSize = 0;
+
+        HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        HWAVEIN hwi = nullptr;
+        UINT devId = (g_inputDevice < 0) ? (UINT)WAVE_MAPPER : (UINT)g_inputDevice;
+        MMRESULT mr = waveInOpen(&hwi, devId, &wfx, (DWORD_PTR)ev, 0, CALLBACK_EVENT);
+        if (mr != MMSYSERR_NOERROR || !hwi) {
+            Log(L"waveInOpen failed: %u", (unsigned)mr);
+            {
+                std::lock_guard<std::mutex> l(g_uiMu);
+                g_errorText = L"无法打开麦克风（无录音设备或被占用）";
+            }
+            if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+            if (ev) CloseHandle(ev);
+            {
+                std::lock_guard<std::mutex> l(g_recMu);
+                g_recWant = false;
+                g_recActive = false;
+            }
+            continue;
+        }
+
+        std::vector<WAVEHDR> hdrs(NBUF);
+        std::vector<std::vector<short>> bufs(NBUF, std::vector<short>(BUF_SAMPLES));
+        for (int i = 0; i < NBUF; i++) {
+            memset(&hdrs[i], 0, sizeof(WAVEHDR));
+            hdrs[i].lpData = (LPSTR)bufs[i].data();
+            hdrs[i].dwBufferLength = (DWORD)(BUF_SAMPLES * 2);
+            waveInPrepareHeader(hwi, &hdrs[i], sizeof(WAVEHDR));
+            waveInAddBuffer(hwi, &hdrs[i], sizeof(WAVEHDR));
+        }
+
+        {
+            std::lock_guard<std::mutex> l(g_recMu);
+            g_recActive = true;
+        }
+        // 清除“麦克风不可用”类错误
+        {
+            std::lock_guard<std::mutex> l(g_uiMu);
+            if (g_errorText.find(L"麦克风") != std::wstring::npos) g_errorText.clear();
+        }
+
+        waveInStart(hwi);
+
+        bool running = true;
+        while (running) {
+            {
+                std::lock_guard<std::mutex> l(g_recMu);
+                if (!g_recWant) running = false;
+            }
+            if (!running) break;
+
+            DWORD w = WaitForSingleObject(ev, 30);
+            if (w == WAIT_OBJECT_0) {
+                for (int i = 0; i < NBUF; i++) {
+                    WAVEHDR& h = hdrs[i];
+                    if ((h.dwFlags & WHDR_DONE) && h.dwBytesRecorded > 0) {
+                        int n = (int)(h.dwBytesRecorded / 2);
+                        std::vector<float> f((size_t)n);
+                        const short* p = (const short*)h.lpData;
+                        for (int k = 0; k < n; k++) f[(size_t)k] = (float)p[k] / 32768.0f;
+                        {
+                            std::lock_guard<std::mutex> l(g_mu);
+                            if (g_audioQ.size() < 64) g_audioQ.push_back(std::move(f));
+                        }
+                        g_cv.notify_one();
+                        h.dwFlags &= ~WHDR_DONE;
+                        h.dwBytesRecorded = 0;
+                        waveInAddBuffer(hwi, &h, sizeof(WAVEHDR));
+                    }
+                }
+            }
+        }
+
+        waveInStop(hwi);
+        waveInReset(hwi);
+        for (int i = 0; i < NBUF; i++) waveInUnprepareHeader(hwi, &hdrs[i], sizeof(WAVEHDR));
+        waveInClose(hwi);
+        if (ev) CloseHandle(ev);
+        {
+            std::lock_guard<std::mutex> l(g_recMu);
+            g_recActive = false;
+            if (g_recWant) g_recWant = false;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- text output
+// 热词表按「修改时间 + 大小」缓存：文件没变就不重复读盘，改完保存立即生效
+static uint64_t  g_hwStamp = 0;
+static std::vector<std::pair<std::wstring, std::wstring>> g_hwPairs;
+
+static uint64_t HotwordsFileStamp() {
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExW(g_hotwordsPath.c_str(), GetFileExInfoStandard, &fad)) return 0;
+    uint64_t t = ((uint64_t)fad.ftLastWriteTime.dwHighDateTime << 32) | fad.ftLastWriteTime.dwLowDateTime;
+    uint64_t sz = ((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+    return t ^ (sz + 0x9E3779B97F4A7C15ULL);
+}
+
+static void ReloadHotwords() {
+    g_hwPairs.clear();
+    HANDLE hf = CreateFileW(g_hotwordsPath.c_str(), GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    DWORD sz = GetFileSize(hf, nullptr);
+    if (sz == INVALID_FILE_SIZE || sz > 1024 * 1024) {
+        CloseHandle(hf);
+        return;
+    }
+    std::string data(sz, '\0');
+    DWORD got = 0;
+    ReadFile(hf, data.data(), sz, &got, nullptr);
+    CloseHandle(hf);
+    data.resize(got);
+    if (data.size() >= 3 && (unsigned char)data[0] == 0xEF && (unsigned char)data[1] == 0xBB &&
+        (unsigned char)data[2] == 0xBF) {
+        data.erase(0, 3);
+    }
+    std::wstring w = Utf8ToWide(data.data(), (int)data.size());
+    size_t pos = 0;
+    while (pos <= w.size()) {
+        size_t nl = w.find(L'\n', pos);
+        std::wstring line = (nl == std::wstring::npos) ? w.substr(pos) : w.substr(pos, nl - pos);
+        pos = (nl == std::wstring::npos) ? w.size() + 1 : nl + 1;
+        TrimInPlace(line);
+        if (line.empty() || line[0] == L'#') continue;
+        size_t arrow = line.find(L"=>");
+        if (arrow == std::wstring::npos) continue;
+        std::wstring from = line.substr(0, arrow);
+        std::wstring to = line.substr(arrow + 2);
+        TrimInPlace(from);
+        TrimInPlace(to);
+        if (!from.empty()) g_hwPairs.emplace_back(std::move(from), std::move(to));
+    }
+}
+
+static std::wstring ApplyHotwords(std::wstring text) {
+    uint64_t st = HotwordsFileStamp();
+    if (st != g_hwStamp) {
+        g_hwStamp = st;
+        ReloadHotwords();
+    }
+    for (const auto& kv : g_hwPairs) {
+        size_t p = 0;
+        while ((p = text.find(kv.first, p)) != std::wstring::npos) {
+            text.replace(p, kv.first.size(), kv.second);
+            p += kv.second.size();
+        }
+    }
+    return text;
+}
+
+static void SendKeyTap(WORD vk) {
+    INPUT in[2];
+    memset(in, 0, sizeof(in));
+    in[0].type = INPUT_KEYBOARD;
+    in[0].ki.wVk = vk;
+    in[1].type = INPUT_KEYBOARD;
+    in[1].ki.wVk = vk;
+    in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(2, in, sizeof(INPUT));
+}
+
+static void SendUnicodeText(const std::wstring& s) {
+    size_t i = 0;
+    while (i < s.size()) {
+        std::vector<INPUT> in;
+        in.reserve(256);
+        while (i < s.size() && in.size() < 240) {
+            wchar_t ch = s[i++];
+            if (ch == L'\r') continue;
+            if (ch == L'\n') {
+                INPUT a;
+                memset(&a, 0, sizeof(a));
+                a.type = INPUT_KEYBOARD;
+                a.ki.wVk = VK_RETURN;
+                in.push_back(a);
+                a.ki.dwFlags = KEYEVENTF_KEYUP;
+                in.push_back(a);
+                continue;
+            }
+            INPUT a;
+            memset(&a, 0, sizeof(a));
+            a.type = INPUT_KEYBOARD;
+            a.ki.wVk = 0;
+            a.ki.wScan = (WORD)ch;
+            a.ki.dwFlags = KEYEVENTF_UNICODE;
+            in.push_back(a);
+            a.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+            in.push_back(a);
+        }
+        if (!in.empty()) SendInput((UINT)in.size(), in.data(), sizeof(INPUT));
+        Sleep(5);
+    }
+}
+
+static void SendViaClipboard(const std::wstring& s) {
+    for (int retry = 0; retry < 5; retry++) {
+        if (OpenClipboard(nullptr)) {
+            EmptyClipboard();
+            size_t bytes = (s.size() + 1) * sizeof(wchar_t);
+            HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            if (h) {
+                void* p = GlobalLock(h);
+                if (p) {
+                    memcpy(p, s.c_str(), bytes);
+                    GlobalUnlock(h);
+                    SetClipboardData(CF_UNICODETEXT, h);
+                } else {
+                    GlobalFree(h);
+                }
+            }
+            CloseClipboard();
+            break;
+        }
+        Sleep(10);
+    }
+    // Ctrl+V
+    INPUT in[4];
+    memset(in, 0, sizeof(in));
+    in[0].type = INPUT_KEYBOARD;
+    in[0].ki.wVk = VK_CONTROL;
+    in[1].type = INPUT_KEYBOARD;
+    in[1].ki.wVk = 'V';
+    in[2].type = INPUT_KEYBOARD;
+    in[2].ki.wVk = 'V';
+    in[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    in[3].type = INPUT_KEYBOARD;
+    in[3].ki.wVk = VK_CONTROL;
+    in[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(4, in, sizeof(INPUT));
+}
+
+static bool EndsWithSentencePunct(const std::wstring& s) {
+    if (s.empty()) return true;
+    static const wchar_t* kEnds = L"。！？!?…，,、；;：:.";
+    return wcschr(kEnds, s.back()) != nullptr;
+}
+
+static void EmitText(std::wstring text) {
+    TrimInPlace(text);
+    if (text.empty()) return;
+    text = ApplyHotwords(text);
+    if (g_autoPunct && !EndsWithSentencePunct(text)) text += L'。';
+    if (g_appendSpace) text += L' ';
+    Log(L"EMIT: %s", text.c_str());
+    if (g_clipboardMode) {
+        SendViaClipboard(text);
+    } else {
+        SendUnicodeText(text);
+    }
+}
+
+// ---------------------------------------------------------------- recognizer (worker thread)
+static std::wstring GetStreamText() {
+    std::wstring out;
+    if (!g_recognizer || !g_stream) return out;
+    const SherpaOnnxOnlineRecognizerResult* r = SherpaOnnxGetOnlineStreamResult(g_recognizer, g_stream);
+    if (r) {
+        if (r->text && r->text[0]) out = Utf8ToWide(r->text);
+        SherpaOnnxDestroyOnlineRecognizerResult(r);
+    }
+    return out;
+}
+
+static void UpdatePartial(const std::wstring& t) {
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> l(g_uiMu);
+        if (g_partial != t) {
+            g_partial = t;
+            changed = true;
+        }
+    }
+    if (changed && g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static void SetState(int s) {
+    g_state.store(s);
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static void FlushDecoder() {
+    if (!g_recognizer || !g_stream) return;
+    std::vector<float> pad(16000 * 66 / 100, 0.0f);  // 0.66s 尾静音
+    SherpaOnnxOnlineStreamAcceptWaveform(g_stream, 16000, pad.data(), (int32_t)pad.size());
+    while (SherpaOnnxIsOnlineStreamReady(g_recognizer, g_stream)) {
+        SherpaOnnxDecodeOnlineStream(g_recognizer, g_stream);
+    }
+}
+
+static bool InitRecognizer() {
+    std::wstring dir = g_exeDir + kModelDirRel;
+    std::wstring wenc = dir + L"encoder.int8.onnx";
+    std::wstring wdec = dir + L"decoder.onnx";
+    std::wstring wjoi = dir + L"joiner.int8.onnx";
+    std::wstring wtok = dir + L"tokens.txt";
+    if (GetFileAttributesW(wenc.c_str()) == INVALID_FILE_ATTRIBUTES ||
+        GetFileAttributesW(wdec.c_str()) == INVALID_FILE_ATTRIBUTES ||
+        GetFileAttributesW(wjoi.c_str()) == INVALID_FILE_ATTRIBUTES ||
+        GetFileAttributesW(wtok.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        Log(L"model files missing under %s", dir.c_str());
+        return false;
+    }
+    std::string enc = WideToUtf8(wenc);
+    std::string dec = WideToUtf8(wdec);
+    std::string joi = WideToUtf8(wjoi);
+    std::string tok = WideToUtf8(wtok);
+
+    SherpaOnnxOnlineRecognizerConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.feat_config.sample_rate = 16000;
+    cfg.feat_config.feature_dim = 80;
+    cfg.model_config.transducer.encoder = enc.c_str();
+    cfg.model_config.transducer.decoder = dec.c_str();
+    cfg.model_config.transducer.joiner = joi.c_str();
+    cfg.model_config.tokens = tok.c_str();
+    cfg.model_config.num_threads = g_threads;
+    cfg.model_config.provider = "cpu";
+    cfg.model_config.debug = 0;
+    cfg.decoding_method = "greedy_search";
+    cfg.max_active_paths = 4;
+    cfg.enable_endpoint = 1;
+    cfg.rule1_min_trailing_silence = g_endpointSilence;
+    cfg.rule2_min_trailing_silence = g_endpointSilence + 0.2f;
+    cfg.rule3_min_utterance_length = 15.0f;
+
+    g_recognizer = SherpaOnnxCreateOnlineRecognizer(&cfg);
+    if (!g_recognizer) {
+        Log(L"SherpaOnnxCreateOnlineRecognizer returned null");
+        return false;
+    }
+    g_stream = SherpaOnnxCreateOnlineStream(g_recognizer);
+    if (!g_stream) {
+        SherpaOnnxDestroyOnlineRecognizer(g_recognizer);
+        g_recognizer = nullptr;
+        return false;
+    }
+    return true;
+}
+
+static void HandleAudio(const std::vector<float>& chunk) {
+    int st = g_state.load();
+    if (st != ST_POINT && st != ST_CONT) return;
+    if (!g_recognizer || !g_stream) return;
+
+    SherpaOnnxOnlineStreamAcceptWaveform(g_stream, 16000, chunk.data(), (int32_t)chunk.size());
+    while (SherpaOnnxIsOnlineStreamReady(g_recognizer, g_stream)) {
+        SherpaOnnxDecodeOnlineStream(g_recognizer, g_stream);
+    }
+    std::wstring t = GetStreamText();
+    UpdatePartial(t);
+    if (st == ST_CONT && SherpaOnnxOnlineStreamIsEndpoint(g_recognizer, g_stream)) {
+        if (!t.empty()) EmitText(t);
+        SherpaOnnxOnlineStreamReset(g_recognizer, g_stream);
+        UpdatePartial(L"");
+    }
+}
+
+static void HandleCmd(int cmd) {
+    if (!g_recognizer || !g_stream) return;
+
+    if (cmd == CMD_POINT_START) {
+        if (g_state.load() == ST_CONT) {
+            // 从持续监听切到点按：先把当前未上屏的文本收尾
+            RecorderStop();
+            FlushDecoder();
+            std::wstring t = GetStreamText();
+            SherpaOnnxOnlineStreamReset(g_recognizer, g_stream);
+            UpdatePartial(L"");
+            EmitText(t);
+        }
+        if (g_state.load() == ST_POINT) return;
+        FlushAudioQueue();
+        SherpaOnnxOnlineStreamReset(g_recognizer, g_stream);
+        UpdatePartial(L"");
+        SetState(ST_POINT);
+        RecorderStart();
+    } else if (cmd == CMD_POINT_STOP) {
+        if (g_state.load() != ST_POINT) return;
+        RecorderStop();
+        SetState(ST_BUSY);
+        FlushDecoder();
+        std::wstring t = GetStreamText();
+        SherpaOnnxOnlineStreamReset(g_recognizer, g_stream);
+        UpdatePartial(L"");
+        SetState(ST_IDLE);
+        EmitText(t);
+    } else if (cmd == CMD_CONT_START) {
+        if (g_state.load() == ST_POINT) {
+            RecorderStop();
+            FlushDecoder();
+            std::wstring t = GetStreamText();
+            SherpaOnnxOnlineStreamReset(g_recognizer, g_stream);
+            UpdatePartial(L"");
+            EmitText(t);
+        }
+        if (g_state.load() == ST_CONT) return;
+        FlushAudioQueue();
+        SherpaOnnxOnlineStreamReset(g_recognizer, g_stream);
+        UpdatePartial(L"");
+        SetState(ST_CONT);
+        RecorderStart();
+    } else if (cmd == CMD_CONT_STOP) {
+        if (g_state.load() != ST_CONT) return;
+        RecorderStop();
+        SetState(ST_BUSY);
+        FlushDecoder();
+        std::wstring t = GetStreamText();
+        SherpaOnnxOnlineStreamReset(g_recognizer, g_stream);
+        UpdatePartial(L"");
+        SetState(ST_IDLE);
+        EmitText(t);
+    }
+}
+
+static void WorkerThread() {
+    if (!InitRecognizer()) {
+        {
+            std::lock_guard<std::mutex> l(g_uiMu);
+            g_errorText = L"语音模型加载失败（检查 models 目录）";
+        }
+        if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    g_modelReady.store(true);
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+
+    for (;;) {
+        int cmd = 0;
+        std::vector<float> chunk;
+        {
+            std::unique_lock<std::mutex> lk(g_mu);
+            g_cv.wait(lk, [] { return !g_cmds.empty() || !g_audioQ.empty(); });
+            if (!g_cmds.empty()) {
+                cmd = g_cmds.front();
+                g_cmds.pop_front();
+            } else {
+                chunk = std::move(g_audioQ.front());
+                g_audioQ.pop_front();
+            }
+        }
+        if (cmd) HandleCmd(cmd);
+        else if (!chunk.empty()) HandleAudio(chunk);
+    }
+}
+
+static void PostCmd(int c) {
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        g_cmds.push_back(c);
+    }
+    g_cv.notify_one();
+}
+
+// ---------------------------------------------------------------- UI helpers
+static RECT BtnPointRect() { return RECT{S(238), S(12), S(350), S(48)}; }
+static RECT BtnContRect()  { return RECT{S(358), S(12), S(476), S(48)}; }
+static RECT BtnCloseRect() { return RECT{S(486), S(16), S(516), S(44)}; }
+
+static void TogglePoint() {
+    int st = g_state.load();
+    if (!g_modelReady.load()) return;
+    if (st == ST_POINT) PostCmd(CMD_POINT_STOP);
+    else if (st == ST_IDLE || st == ST_CONT) PostCmd(CMD_POINT_START);
+}
+
+static void ToggleCont() {
+    int st = g_state.load();
+    if (!g_modelReady.load()) return;
+    if (st == ST_CONT) PostCmd(CMD_CONT_STOP);
+    else if (st == ST_IDLE || st == ST_POINT) PostCmd(CMD_CONT_START);
+}
+
+static std::wstring GetStatusText() {
+    std::lock_guard<std::mutex> l(g_uiMu);
+    if (!g_errorText.empty()) return g_errorText;
+    if (!g_modelReady.load()) return L"正在加载语音模型…";
+    int st = g_state.load();
+    if (st == ST_POINT) {
+        if (!g_partial.empty()) return L"正在听… " + g_partial;
+        return L"正在听… 再按一次结束";
+    }
+    if (st == ST_CONT) {
+        if (!g_partial.empty()) return g_partial;
+        return L"持续监听中 · 停顿自动上屏";
+    }
+    if (st == ST_BUSY) return L"识别中…";
+    if (!g_partial.empty()) return g_partial;
+    return L"待机 · " + g_hotkeyPointStr + L" 说一句";
+}
+
+static void DrawButton(HDC dc, const RECT& r, const wchar_t* text, COLORREF bg, COLORREF fg) {
+    HBRUSH b = CreateSolidBrush(bg);
+    HPEN p = CreatePen(PS_SOLID, 1, bg);
+    HGDIOBJ ob = SelectObject(dc, b);
+    HGDIOBJ op = SelectObject(dc, p);
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, S(10), S(10));
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(b);
+    DeleteObject(p);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, fg);
+    SelectObject(dc, g_fontBold);
+    RECT t = r;
+    DrawTextW(dc, text, -1, &t, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
+}
+
+static void PaintBar(HWND hwnd) {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int w = rc.right, h = rc.bottom;
+    if (w <= 0 || h <= 0) {
+        EndPaint(hwnd, &ps);
+        return;
+    }
+
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateCompatibleBitmap(dc, w, h);
+    HGDIOBJ oldBmp = SelectObject(mem, bmp);
+
+    HBRUSH bg = CreateSolidBrush(RGB(28, 29, 34));
+    FillRect(mem, &rc, bg);
+    DeleteObject(bg);
+
+    int st = g_state.load();
+    COLORREF dotC = RGB(110, 118, 132);
+    if (!g_modelReady.load()) dotC = RGB(229, 185, 60);
+    else if (st == ST_POINT) dotC = RGB(224, 83, 61);
+    else if (st == ST_CONT) dotC = RGB(60, 203, 127);
+    else if (st == ST_BUSY) dotC = RGB(229, 185, 60);
+    {
+        HBRUSH db = CreateSolidBrush(dotC);
+        HPEN dp = CreatePen(PS_SOLID, 1, dotC);
+        HGDIOBJ ob = SelectObject(mem, db);
+        HGDIOBJ op = SelectObject(mem, dp);
+        Ellipse(mem, S(16), S(24), S(28), S(36));
+        SelectObject(mem, ob);
+        SelectObject(mem, op);
+        DeleteObject(db);
+        DeleteObject(dp);
+    }
+
+    SetBkMode(mem, TRANSPARENT);
+    SetTextColor(mem, RGB(228, 231, 238));
+    SelectObject(mem, g_font);
+    std::wstring status = GetStatusText();
+    RECT tr = {S(36), 0, S(230), h};
+    DrawTextW(mem, status.c_str(), -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_LEFT);
+    SetTextColor(mem, RGB(150, 156, 168));
+
+    // 点按按钮
+    {
+        bool rec = (st == ST_POINT);
+        DrawButton(mem, BtnPointRect(), rec ? L"停止并上屏" : L"点按说话",
+                   rec ? RGB(205, 64, 52) : RGB(44, 102, 222), RGB(255, 255, 255));
+    }
+    // 持续监听按钮
+    {
+        bool on = (st == ST_CONT);
+        DrawButton(mem, BtnContRect(), on ? L"监听中 ●" : L"持续监听",
+                   on ? RGB(24, 140, 86) : RGB(58, 62, 72), RGB(255, 255, 255));
+    }
+    // 关闭按钮
+    {
+        SetTextColor(mem, RGB(150, 156, 168));
+        SelectObject(mem, g_fontBold);
+        RECT cr = BtnCloseRect();
+        DrawTextW(mem, L"×", -1, &cr, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+    }
+
+    BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    EndPaint(hwnd, &ps);
+}
+
+// ---------------------------------------------------------------- tray
+static void AddTrayIcon(HWND hwnd) {
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof(nid));
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    nid.uCallbackMessage = WM_TRAYICON;
+    nid.hIcon = g_icon ? g_icon : LoadIconW(nullptr, IDI_APPLICATION);
+    lstrcpynW(nid.szTip, L"VoiceIME 本地语音输入", 128);
+    Shell_NotifyIconW(NIM_ADD, &nid);
+}
+
+static void RemoveTrayIcon(HWND hwnd) {
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof(nid));
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd;
+    nid.uID = 1;
+    Shell_NotifyIconW(NIM_DELETE, &nid);
+}
+
+static void ShowTrayMenu(HWND hwnd) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING, 1, L"显示语音条");
+    AppendMenuW(menu, MF_STRING, 2, L"打开数据文件夹");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, 3, L"退出 VoiceIME");
+    POINT pt;
+    GetCursorPos(&pt);
+    SetForegroundWindow(hwnd);
+    TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+}
+
+// ---------------------------------------------------------------- window proc
+static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (g_wmTaskbarCreated && msg == g_wmTaskbarCreated) {
+        AddTrayIcon(hwnd);
+        return 0;
+    }
+    switch (msg) {
+        case WM_CREATE: {
+            HDC dc = GetDC(nullptr);
+            int dpi = GetDeviceCaps(dc, LOGPIXELSX);
+            ReleaseDC(nullptr, dc);
+            if (dpi > 0) g_scale = (float)dpi / 96.0f;
+            g_font = CreateFontW(-S(15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                 DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+            g_fontBold = CreateFontW(-S(15), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                     OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                     DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+            SetTimer(hwnd, TIMER_TOPMOST, 2000, nullptr);
+            AddTrayIcon(hwnd);
+            return 0;
+        }
+        case WM_TIMER:
+            if (wp == TIMER_TOPMOST) {
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            return 0;
+        case WM_PAINT:
+            PaintBar(hwnd);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        case WM_APP_UPDATE:
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case WM_APP_SHOW:
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case WM_HOTKEY:
+            if ((int)wp == HK_POINT) TogglePoint();
+            else if ((int)wp == HK_CONT) ToggleCont();
+            return 0;
+        case WM_LBUTTONDOWN: {
+            POINT pt;
+            pt.x = (short)LOWORD(lp);
+            pt.y = (short)HIWORD(lp);
+            RECT rp = BtnPointRect(), rc = BtnContRect(), rx = BtnCloseRect();
+            if (PtInRect(&rp, pt)) {
+                TogglePoint();
+            } else if (PtInRect(&rc, pt)) {
+                ToggleCont();
+            } else if (PtInRect(&rx, pt)) {
+                ShowWindow(hwnd, SW_HIDE);
+            } else {
+                RECT wr;
+                GetWindowRect(hwnd, &wr);
+                POINT cur;
+                GetCursorPos(&cur);
+                g_dragOffset.x = cur.x - wr.left;
+                g_dragOffset.y = cur.y - wr.top;
+                g_dragging = true;
+                SetCapture(hwnd);
+            }
+            return 0;
+        }
+        case WM_MOUSEMOVE:
+            if (g_dragging) {
+                POINT cur;
+                GetCursorPos(&cur);
+                SetWindowPos(hwnd, HWND_TOPMOST, cur.x - g_dragOffset.x, cur.y - g_dragOffset.y, 0, 0,
+                             SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            return 0;
+        case WM_LBUTTONUP:
+            if (g_dragging) {
+                g_dragging = false;
+                ReleaseCapture();
+                RECT wr;
+                GetWindowRect(hwnd, &wr);
+                IniWriteInt(L"window", L"x", wr.left);
+                IniWriteInt(L"window", L"y", wr.top);
+            }
+            return 0;
+        case WM_TRAYICON:
+            if (lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) {
+                ShowTrayMenu(hwnd);
+            } else if (lp == WM_LBUTTONDBLCLK) {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            return 0;
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            if (id == 1) {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            } else if (id == 2) {
+                ShellExecuteW(nullptr, L"open", g_exeDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            } else if (id == 3) {
+                DestroyWindow(hwnd);
+            }
+            return 0;
+        }
+        case WM_CLOSE:
+            ShowWindow(hwnd, SW_HIDE);
+            return 0;
+        case WM_DESTROY:
+            RemoveTrayIcon(hwnd);
+            KillTimer(hwnd, TIMER_TOPMOST);
+            UnregisterHotKey(hwnd, HK_POINT);
+            UnregisterHotKey(hwnd, HK_CONT);
+            if (g_font) DeleteObject(g_font);
+            if (g_fontBold) DeleteObject(g_fontBold);
+            g_font = g_fontBold = nullptr;
+            PostQuitMessage(0);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+// ---------------------------------------------------------------- self test
+// 命令行：VoiceIME.exe --selftest <wav路径>
+// 不建窗口、不录音，直接跑识别管线，把结果写到 exe 目录的 selftest_result.txt
+static int RunSelfTest(const std::wstring& wavPath) {
+    std::wstring outPath = g_exeDir + L"\\selftest_result.txt";
+    auto writeResult = [&](const std::wstring& s) {
+        FILE* f = _wfopen(outPath.c_str(), L"wb");
+        if (f) {
+            fwrite("\xEF\xBB\xBF", 1, 3, f);
+            std::string u = WideToUtf8(s);
+            fwrite(u.data(), 1, u.size(), f);
+            fclose(f);
+        }
+    };
+    if (!InitRecognizer()) {
+        writeResult(L"FAIL: recognizer init (models missing or invalid)\n");
+        return 2;
+    }
+    std::string wavU8 = WideToUtf8(wavPath);
+    const SherpaOnnxWave* wave = SherpaOnnxReadWave(wavU8.c_str());
+    if (!wave) {
+        writeResult(L"FAIL: cannot read wav: " + wavPath + L"\n");
+        return 3;
+    }
+    int sr = wave->sample_rate;
+    int n = wave->num_samples;
+    for (int i = 0; i < n; i += 960) {
+        int k = (n - i < 960) ? (n - i) : 960;
+        SherpaOnnxOnlineStreamAcceptWaveform(g_stream, sr, wave->samples + i, k);
+        while (SherpaOnnxIsOnlineStreamReady(g_recognizer, g_stream)) {
+            SherpaOnnxDecodeOnlineStream(g_recognizer, g_stream);
+        }
+    }
+    std::vector<float> pad(16000 * 66 / 100, 0.0f);
+    SherpaOnnxOnlineStreamAcceptWaveform(g_stream, 16000, pad.data(), (int32_t)pad.size());
+    while (SherpaOnnxIsOnlineStreamReady(g_recognizer, g_stream)) {
+        SherpaOnnxDecodeOnlineStream(g_recognizer, g_stream);
+    }
+    std::wstring t = GetStreamText();
+    SherpaOnnxFreeWave(wave);
+    writeResult(L"OK\nRESULT: " + t + L"\n");
+    return 0;
+}
+
+// ---------------------------------------------------------------- input devices
+static void LogInputDevices() {
+    UINT n = waveInGetNumDevs();
+    Log(L"waveIn devices=%u selected=%d", n, g_inputDevice);
+    for (UINT i = 0; i < n; i++) {
+        WAVEINCAPSW caps;
+        memset(&caps, 0, sizeof(caps));
+        if (waveInGetDevCapsW(i, &caps, sizeof(caps)) == MMSYSERR_NOERROR) {
+            Log(L"  input[%u] %ls", i, caps.szPname);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- entry point
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
+    SetProcessDPIAware();
+    g_inst = hInst;
+
+    // 命令行：--selftest <wav>
+    bool selftest = false;
+    std::wstring selftestWav;
+    {
+        int argc = 0;
+        LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        if (argv) {
+            for (int i = 1; i + 1 < argc; i++) {
+                if (wcscmp(argv[i], L"--selftest") == 0) {
+                    selftest = true;
+                    selftestWav = argv[i + 1];
+                    break;
+                }
+            }
+            LocalFree(argv);
+        }
+    }
+
+    // paths
+    wchar_t path[MAX_PATH];
+    DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return 1;
+    std::wstring exePath(path, n);
+    size_t slash = exePath.find_last_of(L"\\/");
+    g_exeDir = (slash == std::wstring::npos) ? L"." : exePath.substr(0, slash);
+    g_iniPath = g_exeDir + L"\\config.ini";
+    g_logPath = g_exeDir + L"\\voiceime.log";
+    g_hotwordsPath = g_exeDir + L"\\hotwords.txt";
+
+    EnsureDefaultConfig();
+    g_hotkeyPointStr = IniStr(L"general", L"point_hotkey", L"Ctrl+Alt+S");
+    g_hotkeyContStr = IniStr(L"general", L"continuous_hotkey", L"Ctrl+Alt+C");
+    g_threads = IniInt(L"general", L"threads", 2);
+    if (g_threads < 1) g_threads = 1;
+    if (g_threads > 8) g_threads = 8;
+    {
+        std::wstring pm = IniStr(L"general", L"paste_mode", L"sendinput");
+        g_clipboardMode = (pm == L"clipboard");
+    }
+    g_appendSpace = IniInt(L"general", L"append_space", 0) != 0;
+    g_autoPunct = IniInt(L"general", L"auto_punct", 1) != 0;
+    {
+        std::wstring es = IniStr(L"general", L"endpoint_silence", L"0.8");
+        g_endpointSilence = (float)_wtof(es.c_str());
+        if (!(g_endpointSilence >= 0.3f)) g_endpointSilence = 0.3f;   // 顺手挡住 0 与 NaN
+        if (g_endpointSilence > 5.0f) g_endpointSilence = 5.0f;
+    }
+    g_inputDevice = IniInt(L"general", L"input_device", -1);
+
+    ParseHotkey(g_hotkeyPointStr, g_hotkeyPointMod, g_hotkeyPointVk);
+    ParseHotkey(g_hotkeyContStr, g_hotkeyContMod, g_hotkeyContVk);
+
+    // 自检模式：不建窗口、不抢单实例锁（主程序已开着时也能跑）
+    if (selftest) return RunSelfTest(selftestWav);
+
+    // 单实例（重复启动时唤起已有窗口）
+    g_singleMutex = CreateMutexW(nullptr, TRUE, L"Local\\VoiceIME_SingleInstance_v1");
+    if (g_singleMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND ex = FindWindowW(kWndClass, nullptr);
+        if (ex) PostMessageW(ex, WM_APP_SHOW, 0, 0);
+        return 0;
+    }
+
+    // 模型缺失：直接报错退出
+    {
+        std::wstring dir = g_exeDir + kModelDirRel;
+        std::wstring f = dir + L"encoder.int8.onnx";
+        if (GetFileAttributesW(f.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            std::wstring msg = L"找不到语音模型文件：\n" + dir +
+                               L"\n\n请确认 VoiceIME 文件夹完整解压/复制，models 目录不要缺。";
+            MessageBoxW(nullptr, msg.c_str(), kAppTitle, MB_ICONERROR | MB_OK);
+            return 1;
+        }
+    }
+
+    g_icon = LoadIconW(hInst, MAKEINTRESOURCEW(101));
+    g_wmTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+
+    WNDCLASSW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = kWndClass;
+    wc.hIcon = g_icon;
+    if (!RegisterClassW(&wc)) {
+        MessageBoxW(nullptr, L"RegisterClass 失败", kAppTitle, MB_ICONERROR);
+        return 1;
+    }
+
+    // 初始位置
+    float sc = 1.0f;
+    {
+        HDC dc = GetDC(nullptr);
+        int dpi = GetDeviceCaps(dc, LOGPIXELSX);
+        ReleaseDC(nullptr, dc);
+        if (dpi > 0) sc = (float)dpi / 96.0f;
+    }
+    int w = (int)(524 * sc + 0.5f), h = (int)(60 * sc + 0.5f);
+    int wx = IniInt(L"window", L"x", -999999);
+    int wy = IniInt(L"window", L"y", -999999);
+    bool posOk = false;
+    if (wx != -999999 && wy != -999999) {
+        POINT c = {wx + w / 2, wy + h / 2};
+        posOk = MonitorFromPoint(c, MONITOR_DEFAULTTONULL) != nullptr;
+    }
+    if (!posOk) {
+        RECT wa;
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        wx = wa.left + ((wa.right - wa.left) - w) / 2;
+        wy = wa.top + (int)(6 * sc);
+    }
+
+    g_hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kWndClass, kAppTitle,
+                             WS_POPUP, wx, wy, w, h, nullptr, nullptr, hInst, nullptr);
+    if (!g_hwnd) {
+        MessageBoxW(nullptr, L"创建窗口失败", kAppTitle, MB_ICONERROR);
+        return 1;
+    }
+    SetWindowRgn(g_hwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, (int)(14 * sc), (int)(14 * sc)), TRUE);
+    ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
+    UpdateWindow(g_hwnd);
+
+    // 热键
+    bool hkP = false, hkC = false;
+    if (g_hotkeyPointVk) hkP = RegisterHotKey(g_hwnd, HK_POINT, g_hotkeyPointMod, g_hotkeyPointVk) != 0;
+    if (g_hotkeyContVk) hkC = RegisterHotKey(g_hwnd, HK_CONT, g_hotkeyContMod, g_hotkeyContVk) != 0;
+    LogInputDevices();
+    Log(L"start hotkey point=%s ok=%d cont=%s ok=%d threads=%d clipboard=%d auto_punct=%d silence=%.2f",
+        g_hotkeyPointStr.c_str(), (int)hkP, g_hotkeyContStr.c_str(), (int)hkC, g_threads, (int)g_clipboardMode,
+        (int)g_autoPunct, (double)g_endpointSilence);
+
+    std::thread(WorkerThread).detach();
+    std::thread(RecorderThread).detach();
+
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    g_quit.store(true);
+    g_recCv.notify_all();
+    g_cv.notify_all();
+    return 0;
+}
