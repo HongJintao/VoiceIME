@@ -1,0 +1,86 @@
+name: publish-v2
+on:
+  push:
+    paths:
+      - .github/workflows/publish-v2.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download packages and screenshots
+        run: |
+          set -euxo pipefail
+          mkdir -p /tmp/dl assets/screenshots/v2
+          curl -L -sS --retry 5 --retry-delay 3 -o /tmp/dl/VoiceIME-v2.0.0.zip "https://aka.doubaocdn.com/s/65FEjUqUUV"
+          curl -L -sS --retry 5 --retry-delay 3 -o /tmp/dl/VoiceIME-v2.0.0-ime-only.zip "https://aka.doubaocdn.com/s/dVymnDQpIM"
+          echo "82ddc5c076bfcdd2fe8016bbb7d4c5c7  /tmp/dl/VoiceIME-v2.0.0.zip" | md5sum -c -
+          echo "375a0cb1a6a11526c8d0c329c0ec0ae6  /tmp/dl/VoiceIME-v2.0.0-ime-only.zip" | md5sum -c -
+          curl -L -sS --retry 5 -o assets/screenshots/v2/01-changju.png "https://aka.doubaocdn.com/s/qNTc2pEsq9"
+          curl -L -sS --retry 5 -o assets/screenshots/v2/02-xian.png "https://aka.doubaocdn.com/s/S9QJNgB0yQ"
+          curl -L -sS --retry 5 -o assets/screenshots/v2/03-fanye.png "https://aka.doubaocdn.com/s/FDOhkJV2SC"
+          ls -la /tmp/dl assets/screenshots/v2
+      - name: Create or update GitHub Release v2.0.0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euxo pipefail
+          cat > /tmp/notes.md <<'EOF'
+          ## VoiceIME v2.0.0 — 全自研 Windows 拼音输入法
+
+          从 v2.0.0 起，VoiceIME **不再寄宿 Nova / Rime**：自研 TSF 文本服务 + 自研 C++17 拼音引擎 + 自研词典。
+
+          ### 📦 下载
+          | 文件 | 说明 |
+          |---|---|
+          | `VoiceIME-v2.0.0.zip` | 完整包（约 141 MB）：自研输入法 + 悬浮语音条（含语音模型）+ 安装/备份脚本 + 源码 |
+          | `VoiceIME-v2.0.0-ime-only.zip` | 轻量包（约 5 MB）：只有自研输入法 |
+
+          ### 🚀 安装
+          1. 解压 zip，双击 `install.bat`（UAC 点「是」）
+          2. 按 `Win+空格` / `Ctrl+Shift` 切到「**VoiceIME 自研拼音**」
+          3. 打 `nihao` → 空格 🎉
+
+          ### ✨ 本版亮点
+          - **自研 TSF 输入法** `VoiceIME-IME.dll`：ITfKeyEventSink 收键 / ITfComposition 组字 / GDI 自绘圆角候选窗
+          - **自研拼音引擎**：`dictionary.bin` 7.25 MB · 357,813 词条 · 409 音节，beam=24 DP 整句解码
+          - 全拼长句：`jintiantianqihenhao` → `今天天气很好`
+          - `1-9` 选词、`←/→` `/ PgUp·PgDn` / 滚轮翻页，页脚 `n/总页数`
+          - 单击 `Shift` 中英切换；中文标点；组合中按标点 = 首选 + 标点
+          - 用户词自学习（`%APPDATA%\VoiceIME\user_dict.tsv`，即时落盘）
+          - 一键 `install / uninstall / backup / restore`
+          - 实测：Windows 11 x64（记事本），引擎自检 25/25
+          EOF
+          if gh release view v2.0.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit v2.0.0 --repo "$GITHUB_REPOSITORY" --title "VoiceIME v2.0.0 — 全自研 Windows 拼音输入法" --notes-file /tmp/notes.md
+          else
+            gh release create v2.0.0 --repo "$GITHUB_REPOSITORY" --title "VoiceIME v2.0.0 — 全自研 Windows 拼音输入法" --notes-file /tmp/notes.md --latest
+          fi
+          gh release upload v2.0.0 --repo "$GITHUB_REPOSITORY" --clobber /tmp/dl/VoiceIME-v2.0.0.zip /tmp/dl/VoiceIME-v2.0.0-ime-only.zip
+          gh release view v2.0.0 --repo "$GITHUB_REPOSITORY" --json tagName,assets --jq '.assets[] | "\(.name) \(.size) \(.url)"'
+      - name: Sync v2 source tree into repository
+        run: |
+          set -euxo pipefail
+          rm -rf /tmp/pkg && mkdir -p /tmp/pkg
+          cd /tmp/pkg && unzip -q /tmp/dl/VoiceIME-v2.0.0.zip
+          R=/tmp/pkg/VoiceIME-v2.0.0
+          cd "$GITHUB_WORKSPACE"
+          cp "$R/README.md" README.md
+          cp "$R"/install.ps1 "$R"/uninstall.ps1 "$R"/backup.ps1 "$R"/restore.ps1 .
+          cp "$R"/install.bat "$R"/uninstall.bat "$R"/backup.bat "$R"/restore.bat .
+          mkdir -p src/engine src/ime src/tools scripts docs
+          cp -r "$R"/src/engine/. src/engine/
+          cp -r "$R"/src/ime/. src/ime/
+          cp -r "$R"/src/tools/. src/tools/
+          cp "$R"/scripts/dict_builder.py scripts/dict_builder.py
+          cp "$R"/docs-ARCHITECTURE-v2.md docs/ARCHITECTURE-v2.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "release: v2.0.0 — 全自研 TSF 拼音输入法（源码、安装脚本、README、实机截图）" || echo "nothing to commit"
+          git push origin HEAD:main
