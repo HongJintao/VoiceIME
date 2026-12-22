@@ -1,0 +1,43 @@
+name: sync-v21
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-v21.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Sync files from bundle
+        run: |
+          set -e
+          curl -sL --retry 4 --retry-all-errors "https://aka.doubaocdn.com/s/eX6xOD2cNv" -o /tmp/sync.zip
+          rm -rf /tmp/sync && mkdir -p /tmp/sync && cd /tmp/sync && unzip -q /tmp/sync.zip
+          ls -la /tmp/sync/repo
+          cp -r /tmp/sync/repo/. "$GITHUB_WORKSPACE/"
+          cd "$GITHUB_WORKSPACE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "v2.1.0: 设置界面 + 模糊音 + 简拼 + 渐进补全" || echo "no changes"
+          git push
+      - name: Create release with assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          curl -sL --retry 5 --retry-all-errors "https://aka.doubaocdn.com/s/AjcT64Ht7N" -o /tmp/VoiceIME-v2.1.0.zip
+          curl -sL --retry 5 --retry-all-errors "https://aka.doubaocdn.com/s/yCs0grALeR" -o /tmp/VoiceIME-v2.1.0-ime-only.zip
+          md5sum /tmp/VoiceIME-v2.1.0.zip /tmp/VoiceIME-v2.1.0-ime-only.zip
+          ls -l /tmp/VoiceIME-v2.1.0*.zip
+          if gh release view v2.1.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v2.1.0 /tmp/VoiceIME-v2.1.0.zip /tmp/VoiceIME-v2.1.0-ime-only.zip --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create v2.1.0 /tmp/VoiceIME-v2.1.0.zip /tmp/VoiceIME-v2.1.0-ime-only.zip --repo "$GITHUB_REPOSITORY" --title "VoiceIME v2.1.0 — 设置界面 / 模糊音 / 简拼 / 渐进补全" --notes-file /tmp/sync/release/notes.md
+          fi
+          gh release view v2.1.0 --repo "$GITHUB_REPOSITORY" --json tagName,url,assets
