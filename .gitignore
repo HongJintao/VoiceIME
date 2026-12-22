@@ -1,0 +1,26 @@
+# ---- 运行时二进制 / 模型 / 安装包（不进 Git，发布时用 release 包） ----
+VoiceIME/VoiceIME.exe
+VoiceIME/*.dll
+VoiceIME/models/
+VoiceIME/voiceime.log
+VoiceIME/selftest_result.txt
+VoiceIME/selftest/
+*.log
+*.zip
+*.exe
+*.dll
+*.onnx
+*.ico
+*.res
+
+# ---- 本地依赖 / 构建产物 ----
+third_party/
+release/
+build/
+.vs/
+*.user
+
+# ---- 系统 / 编辑器 ----
+Thumbs.db
+Desktop.ini
+.DS_Store
