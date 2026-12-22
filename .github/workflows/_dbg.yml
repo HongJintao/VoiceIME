@@ -1,0 +1,32 @@
+name: _dbg
+on:
+  push:
+    paths:
+      - .github/workflows/_dbg.yml
+permissions:
+  contents: write
+jobs:
+  dbg:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe
+        run: |
+          set -x
+          curl -sS -L --max-time 40 --retry 2 -D /tmp/hdr.txt -o /tmp/sync.tar.gz "https://aka.doubaocdn.com/s/OpBktV8Abm"
+          echo "curl_exit=$?"
+          head -20 /tmp/hdr.txt || true
+          ls -l /tmp/sync.tar.gz || true
+          file /tmp/sync.tar.gz || true
+      - name: Apply
+        run: |
+          if [ -s /tmp/sync.tar.gz ] && tar -tzf /tmp/sync.tar.gz >/dev/null 2>&1; then
+            tar -xzf /tmp/sync.tar.gz -C .
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "release: v2.2.0 上下文 bigram 语言模型 + Win10/11 触摸键盘与触屏优化" || echo nothing
+            git push || echo PUSH_FAIL
+          else
+            echo NO_TAR
+          fi
