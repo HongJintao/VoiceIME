@@ -1,4 +1,4 @@
-// VoiceIME 自研拼音引擎实现
+// 许愿输入法（XuyuanIME）自研拼音引擎实现
 #include "engine.hpp"
 
 #include <algorithm>
@@ -10,7 +10,7 @@
 #include <sstream>
 #include <unordered_map>
 
-namespace voiceime {
+namespace xuyuan {
 
 std::wstring Utf8ToWide(const std::string& s) {
     std::wstring out;
@@ -81,7 +81,7 @@ static const int kMaxCands = 60;      // 候选上限
 static const double kLearnDelta = 0.35;
 static const double kAbbrevPenalty = 2.6;  // 简拼命中相对全拼的降权
 static const double kPrefixPenalty = 1.2;  // 前缀补全（未打完）相对完整输入的降权
-static const double kLmLambda = 0.8;       // 插值 bigram 权重：P = λ·P(w|prev) + (1-λ)·P(w)
+static const double kLmLambdaDefault = 0.8; // 插值 bigram 权重默认值：P = λ·P(w|prev) + (1-λ)·P(w)
 
 // 模糊音折叠：词典 key 与用户输入走同一函数，保证一致
 std::string FoldFuzzy(const std::string& in, uint32_t m) {
@@ -197,13 +197,14 @@ struct ImeEngine::Impl {
         double s = uni;
         if (bgLoaded && st.lm && wid >= 0 && prevId >= 0) {
             double q = 0;
+            const double lam = (st.lmLambda > 0.05 && st.lmLambda < 0.99) ? st.lmLambda : kLmLambdaDefault;
             if (FindBigram(prevId, wid, &q)) {
                 // ln( λ·exp(q) + (1-λ)·exp(uni) )
-                const double a = kLmLambda * std::exp(q);
-                const double b = (1.0 - kLmLambda) * std::exp(uni);
+                const double a = lam * std::exp(q);
+                const double b = (1.0 - lam) * std::exp(uni);
                 s = std::log(a + b);
             } else {
-                s = uni + std::log(1.0 - kLmLambda);  // 未见搭配只退回 unigram
+                s = uni + std::log(1.0 - lam);  // 未见搭配只退回 unigram
             }
         }
         return s + (double)w.userWeight;
@@ -576,7 +577,7 @@ bool ImeEngine::SaveUser() {
     if (p_->userPath.empty() || !p_->loaded) return false;
     std::ofstream of(p_->userPath, std::ios::trunc);
     if (!of) return false;
-    of << "# VoiceIME user dictionary: word<TAB>letters<TAB>weight\n";
+    of << "# XuyuanIME user dictionary: word<TAB>letters<TAB>weight\n";
     for (auto& up : p_->userWords)
         of << up->word_utf8 << "\t" << up->letters << "\t" << up->userWeight << "\n";
     for (auto& w : p_->words)
@@ -666,8 +667,66 @@ std::wstring ImeEngine::Commit(int idx) {
     return c.text;
 }
 
+// ---- 智能联想（v3.0）----
+std::vector<Prediction> ImeEngine::Predict(int n) const {
+    std::vector<Prediction> out;
+    if (n <= 0) return out;
+    if (!p_->loaded || !p_->bgLoaded || !p_->st.lm) return out;
+    if (p_->ctxPrev < 0 || (size_t)p_->ctxPrev >= p_->words.size()) return out;
+    const uint32_t lo = p_->bgOff[(size_t)p_->ctxPrev];
+    const uint32_t hi = p_->bgOff[(size_t)p_->ctxPrev + 1];
+    if (lo >= hi) return out;
+    std::vector<std::pair<int, int>> v;   // (q, wordId)
+    v.reserve((size_t)(hi - lo));
+    for (uint32_t i = lo; i < hi; ++i) {
+        const uint32_t wid = p_->bgNext[i];
+        if (wid >= p_->words.size()) continue;
+        const int q = (int)p_->bgQ[i];
+        if (q < -1536) continue;          // P(w|prev) < 0.25%：太冷门的搭配不联想
+        v.emplace_back(q, (int)wid);
+    }
+    if (v.empty()) return out;
+    int take = std::min<int>((int)v.size(), n * 3);
+    std::partial_sort(v.begin(), v.begin() + take, v.end(),
+                      [](const std::pair<int, int>& a, const std::pair<int, int>& b) {
+                          if (a.first != b.first) return a.first > b.first;
+                          return a.second < b.second;
+                      });
+    for (int i = 0; i < take && (int)out.size() < n; ++i) {
+        const int wid = v[i].second;
+        const std::wstring& w = p_->words[(size_t)wid].word;
+        if (w.size() < 2) continue;   // 联想只出词（≥2 字）：虚词单字（的/是/就…）做联想没有信息量
+        bool dup = false;
+        for (const auto& pr : out) if (pr.text == w) { dup = true; break; }
+        if (dup) continue;
+        Prediction pr;
+        pr.text = w;
+        pr.wordId = wid;
+        pr.score = (double)v[i].first / 256.0;
+        out.push_back(std::move(pr));
+    }
+    return out;
+}
+
+std::wstring ImeEngine::CommitPrediction(int wordId) {
+    if (!p_->loaded || wordId < 0 || (size_t)wordId >= p_->words.size()) return L"";
+    WordEntry& w = p_->words[(size_t)wordId];
+    w.userWeight += (float)kLearnDelta;   // 选过的联想词下次更靠前
+    p_->userDirty = true;
+    SaveUser();
+    p_->ctxPrev = wordId;                 // 上下文推进，可继续链式联想
+    raw_.clear(); display_.clear(); cands_.clear();
+    return w.word;
+}
+
+void ImeEngine::SetContextWord(int wordId) {
+    p_->ctxPrev = (wordId >= 0 && (size_t)wordId < p_->words.size()) ? wordId : -1;
+}
+
+int ImeEngine::contextWord() const { return p_->ctxPrev; }
+
 size_t ImeEngine::wordCount() const { return p_->words.size(); }
 size_t ImeEngine::userWordCount() const { return p_->userWords.size(); }
 double ImeEngine::meanWordFreq() const { return p_->words.empty() ? 0 : p_->totalFreq / p_->words.size(); }
 
-} // namespace voiceime
+} // namespace xuyuan

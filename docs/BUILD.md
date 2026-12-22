@@ -1,59 +1,57 @@
-# 从源码构建
+# 构建说明（BUILD）
 
-VoiceIME 是单文件 C++17 / Win32 程序，原构建方式为 **Linux x64 → Windows x64 交叉编译**（llvm-mingw），也可在 Windows 的 MSYS2 / WSL 里用同样思路构建。
+推荐 **Linux x64 → Windows x64 交叉编译**（llvm-mingw，ucrt），本仓库所有二进制都是这样构建的。
 
-## 1. 依赖
+## 依赖
 
-| 依赖 | 说明 | 获取 |
-|---|---|---|
-| llvm-mingw（自带 `x86_64-w64-mingw32-clang++` 和 `windres`） | 交叉编译工具链 | https://github.com/mstorsjo/llvm-mingw/releases |
-| sherpa-onnx v2.0.4 Windows x64 shared MT Release | 头文件与导入库 `sherpa-onnx-c-api.lib` | https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4 |
-| 中文流式模型 `sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30` | 运行期需要 | https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models |
-| Python 3 | 生成图标 `voiceime.ico` | 系统自带即可 |
+| 依赖 | 用途 |
+|---|---|
+| `llvm-mingw`（x86_64-w64-mingw32-clang++ / windres） | 交叉编译 C++17 / Win32 源码 |
+| sherpa-onnx v2.0.4 Windows x64 shared MT Release | 语音条：`include/` + `lib/` + `bin/*.dll` |
+| Python 3 | 生成图标（`src/voiceime/make_icon.py`）、构建词典与 bigram |
 
-直接下载命令（Linux/macOS）：
-
-```bash
-mkdir -p third_party && cd third_party
-curl -fLO https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release.tar.bz2
-tar -xjf sherpa-onnx-v2.0.4-win-x64-shared-MT-Release.tar.bz2
-curl -fLO https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30.tar.bz2
-tar -xjf sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30.tar.bz2
-```
-
-## 2. 编译 `VoiceIME.exe`
+## 1. 引擎自检（Linux 本机）
 
 ```bash
-# TC、SHERPA 可省略（默认指向 $HOME/.local/llvm-mingw-... 与 ./third_party/...）
-TC=/path/to/llvm-mingw SHERPA=$PWD/third_party/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release \
-  bash src/build.sh
-# 产物：release/VoiceIME/VoiceIME.exe
+g++ -O2 -std=c++17 -o /tmp/st src/engine/engine.cpp src/engine/selftest_main.cpp
+/tmp/st dictionary.bin /tmp/u.tsv out/bigram.bin
+# RESULT: pass=56 fail=0
 ```
 
-`build.sh` 做的事：
-
-1. `python3 src/make_icon.py` 生成 `src/voiceime.ico`
-2. `windres` 编译 `src/voiceime.rc` → `voiceime.res`
-3. `clang++ -O2 -std=c++17 -municode -mwindows -static` 链接 `sherpa-onnx-c-api.lib` 与 `winmm user32 gdi32 shell32`
-
-## 3. 组装发布包
+## 2. 构建输入法四个产物
 
 ```bash
-# 先把 Nova 安装器放到 third_party/Nova-1.0.6.2-installer.exe（上游 Releases 下载）
-# 可选：third_party/selftest/{0.wav,1.wav}
-bash scripts/make_release.sh
-# 产出：release/VoiceIME-win-x64/
+bash scripts/build_ime.sh
+# 产物（默认写入 out/）：
+#   XuyuanIME-IME.dll           TSF 文本服务 + 拼音引擎
+#   XuyuanIME-Settings.exe       设置中心（6 页 Tab，链接 comctl32 / urlmon / ole32）
+#   XuyuanIME-IME-Setup.exe      注册 / 激活工具
+#   XuyuanIME-IME-Selftest.exe   引擎自检
 ```
 
-`make_release.sh` 会自动补齐 sherpa-onnx DLL 与模型，把脚本、配置、源码、文档复制成一个可直接 `install.bat` 的目录；再 `zip -r VoiceIME-win-x64-vX.Y.Z.zip VoiceIME-win-x64` 即可分发。
+## 3. 构建语音条
 
-## 4. 验证
+需要 sherpa-onnx Windows 共享库（见脚本内 `SHERPA` / `CHAT/dl/x_sherpa/...` 路径设置）：
 
-- 文件格式：`file release/VoiceIME/VoiceIME.exe` 应为 `PE32+ executable (GUI) x86-64`
-- 自检（Windows）：把 exe 与模型放到一起，运行 `VoiceIME.exe --selftest selftest\0.wav`，看同目录 `selftest_result.txt` 是否 `OK` + 一行中文
-- 启动：`voiceime.log` 应出现 `start hotkey ... ok=1 ... auto_punct=1 silence=0.80`
+```bash
+bash src/voiceime/build.sh
+# 产物：release/XuyuanIME/XuyuanIME.exe
+```
 
-## 提示
+## 4. 组装发布包
 
-- 仓库内**不包含**二进制、模型、Nova 安装器（见 `.gitignore`），发布物走发布包/Release。
-- 想直接改代码，`src/voiceime.cpp` 是唯一源文件，改完按上面第 2 步重建即可。
+发布包结构（见 Release 附件 `XuyuanIME-v3.0.0.zip`）：
+
+```
+XuyuanIME-v3.0.0/
+  install.bat / install.ps1 / uninstall.* / backup.* / restore.* / settings.bat
+  XuyuanIME-IME.dll  XuyuanIME-Settings.exe  XuyuanIME-IME-Setup.exe  XuyuanIME-IME-Selftest.exe
+  dict/{dictionary.bin,bigram.bin}
+  XuyuanIME/{XuyuanIME.exe, config.ini, hotwords.txt, *.dll, models/…}
+  docs/ dicts/ scripts/ src/ README.md CHANGELOG.md THIRD_PARTY_NOTICES.md LICENSE
+```
+
+## 词典数据
+
+- `scripts/dict_builder.py` → `dictionary.bin`（jieba 词典 + mozillazg/phrase_pinyin + pypinyin）
+- `scripts/lm_builder.py` → `bigram.bin`（Wikipedia 中文词频/共现 + LCCC 口语语料统计）

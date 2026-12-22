@@ -1,4 +1,4 @@
-LIBRARY VoiceIME-IME
+LIBRARY XuyuanIME-IME
 EXPORTS
     DllGetClassObject PRIVATE
     DllCanUnloadNow   PRIVATE

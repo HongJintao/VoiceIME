@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""bigram.bin 构建脚本（VoiceIME 上下文语言模型 / 词 bigram）
+"""bigram.bin 构建脚本（XuyuanIME 上下文语言模型 / 词 bigram）
 
 数据来源：中文维基百科纯文本（Wikimedia 官方 dump，CC BY-SA 4.0）
   * 例：huggingface.co/datasets/wikimedia/wikipedia 的 20231101.zh 分片（parquet，含 text 列）

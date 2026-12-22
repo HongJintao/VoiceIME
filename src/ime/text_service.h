@@ -1,4 +1,4 @@
-// VoiceIME 自研 TSF 文本服务
+// XuyuanIME 自研 TSF 文本服务
 // ITfTextInputProcessor + ITfThreadMgrEventSink + ITfKeyEventSink + ITfCompositionSink
 // + ITfFunctionProvider / ITfFnGetPreferredTouchKeyboardLayout（Win10/11 触摸键盘触控优化布局）
 #pragma once
@@ -10,7 +10,7 @@
 #include "candidate_window.h"
 #include "touch_keyboard.h"
 
-namespace voiceime {
+namespace xuyuan {
 
 struct InputPaneHandler;
 
@@ -122,10 +122,18 @@ private:
     void ShowCandidates();
     bool MapPunct(WPARAM vkey, wchar_t out[2]) const;
 
+    // ---- 智能联想（v3.0：上屏后按 bigram 预测下一个词，可链式选词）----
+    bool assocEnabled_ = true;
+    std::vector<Prediction> assoc_;
+    void StartAssoc(ITfContext* pic);
+    void ClearAssoc();
+    void ShowAssoc();
+    void CommitAssocIndex(ITfContext* pic, int idx);
+
     // ---- 触摸键盘 / 触屏输入 ----
     void UpdateKeyboardState();
     bool HandlePacketChar(ITfContext* pic, wchar_t c, WINBOOL* pfEaten);
     bool PacketEaten(wchar_t c) const;
 };
 
-} // namespace voiceime
+} // namespace xuyuan

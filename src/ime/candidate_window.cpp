@@ -1,21 +1,40 @@
-// VoiceIME 自绘候选窗实现（GDI 双缓冲；支持鼠标 / 触屏点选 / 翻页按钮 / 触摸键盘避让）
+// XuyuanIME 自绘候选窗实现（GDI 双缓冲；支持鼠标 / 触屏点选 / 翻页按钮 / 触摸键盘避让）
 #include "candidate_window.h"
 #include "touch_keyboard.h"
 #include <algorithm>
 
-namespace voiceime {
+namespace xuyuan {
 
 static void (*g_clickHandler)(int) = nullptr;
 static void (*g_wheelHandler)(int) = nullptr;
 static int g_pageSize = 5;
-static int g_fontSize = 20;
+static CandidateStyle g_style;   // v3.0：DIY 外观（含字号，默认 20）
 static bool g_kbVisible = false;
 static RECT g_kbRect{};
 
 void CandidateWindow::SetClickHandler(void (*fn)(int)) { g_clickHandler = fn; }
 void CandidateWindow::SetWheelHandler(void (*fn)(int)) { g_wheelHandler = fn; }
 void CandidateWindow::SetPageSize(int n) { if (n >= 3 && n <= 9) g_pageSize = n; }
-void CandidateWindow::SetFontSize(int px) { if (px >= 12 && px <= 40) g_fontSize = px; }
+void CandidateWindow::SetFontSize(int px) { if (px >= 12 && px <= 40) g_style.fontSize = px; }
+void CandidateWindow::SetStyle(const CandidateStyle& s) {
+    g_style = s;
+    if (g_style.fontSize < 12) g_style.fontSize = 12;
+    if (g_style.fontSize > 40) g_style.fontSize = 40;
+    if (g_style.corner < 0) g_style.corner = 0;
+    if (g_style.corner > 28) g_style.corner = 28;
+    if (g_style.padX < 2) g_style.padX = 2;
+    if (g_style.padX > 40) g_style.padX = 40;
+    if (g_style.padY < 2) g_style.padY = 2;
+    if (g_style.padY > 30) g_style.padY = 30;
+    if (g_style.gap < 4) g_style.gap = 4;
+    if (g_style.gap > 60) g_style.gap = 60;
+    if (g_style.itemExtraH < 4) g_style.itemExtraH = 4;
+    if (g_style.itemExtraH > 40) g_style.itemExtraH = 40;
+    if (g_style.opacity < 30) g_style.opacity = 30;
+    if (g_style.opacity > 100) g_style.opacity = 100;
+    if (g_style.fontFace.empty()) g_style.fontFace = L"Microsoft YaHei UI";
+    if (g_style.idxFontFace.empty()) g_style.idxFontFace = L"Segoe UI";
+}
 void CandidateWindow::SetKeyboardRect(bool visible, const RECT& rc) { g_kbVisible = visible; g_kbRect = rc; }
 
 CandidateWindow::CandidateWindow() {}
@@ -43,7 +62,7 @@ void CandidateWindow::UpdateDpi() {
     if (d >= 96 && d <= 480) dpi_ = (int)d; else if (dpi_ == 0) dpi_ = 96;
 }
 
-static const wchar_t* kWndClass = L"VoiceIMECandidateWindow";
+static const wchar_t* kWndClass = L"XuyuanIMECandidateWindow";
 
 static void EnsureClass(HINSTANCE hInst) {
     static bool done = false;
@@ -74,7 +93,7 @@ void CandidateWindow::Show(const std::vector<std::wstring>& items, int page, int
     if (!hwnd_) {
         hwnd_ = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            kWndClass, L"VoiceIME Candidates", WS_POPUP,
+            kWndClass, L"XuyuanIME Candidates", WS_POPUP,
             0, 0, 10, 10, nullptr, nullptr, hInst, nullptr);
         if (!hwnd_) return;
         SetWindowLongPtrW(hwnd_, GWLP_USERDATA, (LONG_PTR)this);
@@ -89,13 +108,24 @@ void CandidateWindow::Show(const std::vector<std::wstring>& items, int page, int
     items_ = items;
     page_ = page; pageCount_ = pageCount; hasPrev_ = hasPrev; hasNext_ = hasNext;
 
-    // 量尺寸（触屏友好：条目加高、间距加大，翻页区做成独立可点按钮）
+    // v3.0：透明度（<100 时才启用分层窗口；100 则保持普通窗口，零额外开销）
+    {
+        LONG_PTR ex = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
+        if (g_style.opacity < 100) {
+            if (!(ex & WS_EX_LAYERED)) SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+            SetLayeredWindowAttributes(hwnd_, 0, (BYTE)(g_style.opacity * 255 / 100), LWA_ALPHA);
+        } else if (ex & WS_EX_LAYERED) {
+            SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+        }
+    }
+
+    // 量尺寸（样式来自 [ui]：字体、字号、内边距、条目间距均可 DIY；翻页区仍是独立可点按钮）
     HDC hdc = GetDC(hwnd_);
-    HFONT fontItem = MakeFont(Scale(g_fontSize), L"Microsoft YaHei UI");
-    int fontIdxPx = g_fontSize * 3 / 5 > 12 ? g_fontSize * 3 / 5 : 12;
-    HFONT fontIdx = MakeFont(Scale(fontIdxPx), L"Segoe UI");
-    const int padX = Scale(14), padY = Scale(8), gap = Scale(20);
-    const int itemH = Scale(g_fontSize + 14);
+    HFONT fontItem = MakeFont(Scale(g_style.fontSize), g_style.fontFace.c_str());
+    int fontIdxPx = g_style.fontSize * 3 / 5 > 12 ? g_style.fontSize * 3 / 5 : 12;
+    HFONT fontIdx = MakeFont(Scale(fontIdxPx), g_style.idxFontFace.c_str());
+    const int padX = Scale(g_style.padX), padY = Scale(g_style.padY), gap = Scale(g_style.gap);
+    const int itemH = Scale(g_style.fontSize + g_style.itemExtraH);
     int x = padX;
     rects_.clear();
     for (size_t i = 0; i < items_.size(); ++i) {
@@ -196,27 +226,30 @@ void CandidateWindow::Paint(HDC hdc) {
     HBITMAP bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
     HGDIOBJ oldBmp = SelectObject(mem, bmp);
 
-    HBRUSH bg = CreateSolidBrush(RGB(255, 255, 255));
+    // v3.0 DIY 配色：背景 / 边框 / 高亮 / 文字 / 序号均可配置
+    HBRUSH bg = CreateSolidBrush(g_style.bg);
     FillRect(mem, &rc, bg);
     DeleteObject(bg);
-    HPEN pen = CreatePen(PS_SOLID, 1, RGB(208, 213, 221));
+    HPEN pen = CreatePen(PS_SOLID, 1, g_style.border);
     HGDIOBJ oldPen = SelectObject(mem, pen);
     HGDIOBJ oldBrush = SelectObject(mem, GetStockObject(NULL_BRUSH));
-    RoundRect(mem, 0, 0, rc.right - 1, rc.bottom - 1, Scale(10), Scale(10));
+    RoundRect(mem, 0, 0, rc.right - 1, rc.bottom - 1, Scale(g_style.corner), Scale(g_style.corner));
     SelectObject(mem, oldPen); SelectObject(mem, oldBrush); DeleteObject(pen);
 
-    HFONT fontItem = MakeFont(Scale(g_fontSize), L"Microsoft YaHei UI");
-    int fontIdxPx = g_fontSize * 3 / 5 > 12 ? g_fontSize * 3 / 5 : 12;
-    HFONT fontIdx = MakeFont(Scale(fontIdxPx), L"Segoe UI");
+    HFONT fontItem = MakeFont(Scale(g_style.fontSize), g_style.fontFace.c_str());
+    int fontIdxPx = g_style.fontSize * 3 / 5 > 12 ? g_style.fontSize * 3 / 5 : 12;
+    HFONT fontIdx = MakeFont(Scale(fontIdxPx), g_style.idxFontFace.c_str());
 
     // 首个候选高亮
     if (!rects_.empty()) {
-        HBRUSH hl = CreateSolidBrush(RGB(232, 240, 254));
-        HPEN hlp = CreatePen(PS_SOLID, 1, RGB(232, 240, 254));
+        HBRUSH hl = CreateSolidBrush(g_style.hiBg);
+        HPEN hlp = CreatePen(PS_SOLID, 1, g_style.hiBg);
         HGDIOBJ ob = SelectObject(mem, hl);
         HGDIOBJ op = SelectObject(mem, hlp);
         RECT r = rects_[0];
-        RoundRect(mem, r.left, r.top, r.right, r.bottom, Scale(6), Scale(6));
+        int hr = Scale(g_style.corner * 3 / 5);
+        if (hr < 2) hr = 2;
+        RoundRect(mem, r.left, r.top, r.right, r.bottom, hr, hr);
         SelectObject(mem, ob); SelectObject(mem, op);
         DeleteObject(hl); DeleteObject(hlp);
     }
@@ -229,12 +262,12 @@ void CandidateWindow::Paint(HDC hdc) {
         wsprintfW(idx, L"%d", num);
         HGDIOBJ of = SelectObject(mem, fontIdx);
         SIZE sn{}; GetTextExtentPoint32W(mem, idx, (int)wcslen(idx), &sn);
-        int th = Scale(g_fontSize) + Scale(fontIdxPx);  // 近似行高
+        int th = Scale(g_style.fontSize) + Scale(fontIdxPx);  // 近似行高
         int ty = r.top + (r.bottom - r.top - th) / 2;
-        SetTextColor(mem, (i == 0) ? RGB(26, 115, 232) : RGB(102, 112, 133));
+        SetTextColor(mem, (i == 0) ? g_style.hiFg : g_style.idxFg);
         TextOutW(mem, r.left + Scale(5), ty, idx, (int)wcslen(idx));
         SelectObject(mem, fontItem);
-        SetTextColor(mem, RGB(16, 24, 40));
+        SetTextColor(mem, g_style.fg);
         TextOutW(mem, r.left + Scale(5) + sn.cx + Scale(4), ty, items_[i].c_str(), (int)items_[i].size());
         SelectObject(mem, of);
     }
@@ -248,11 +281,11 @@ void CandidateWindow::Paint(HDC hdc) {
             TextOutW(mem, r.left + (r.right - r.left - sz.cx) / 2, r.top + (r.bottom - r.top - sz.cy) / 2, s, (int)wcslen(s));
             SelectObject(mem, of);
         };
-        centerText(prevRect_, L"\u25C0", hasPrev_ ? RGB(26, 115, 232) : RGB(208, 213, 221), fontIdx);
-        centerText(nextRect_, L"\u25B6", hasNext_ ? RGB(26, 115, 232) : RGB(208, 213, 221), fontIdx);
+        centerText(prevRect_, L"\u25C0", hasPrev_ ? g_style.hiFg : g_style.border, fontIdx);
+        centerText(nextRect_, L"\u25B6", hasNext_ ? g_style.hiFg : g_style.border, fontIdx);
         wchar_t pg[32];
         wsprintfW(pg, L"%d/%d", page_ + 1, pageCount_);
-        centerText(pageTextRect_, pg, RGB(102, 112, 133), fontIdx);
+        centerText(pageTextRect_, pg, g_style.idxFg, fontIdx);
     }
     DeleteObject(fontItem); DeleteObject(fontIdx);
 
@@ -296,4 +329,4 @@ LRESULT CALLBACK CandidateWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LP
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-} // namespace voiceime
+} // namespace xuyuan

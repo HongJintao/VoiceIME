@@ -1,0 +1,26 @@
+101 ICON "xuyuan.ico"
+
+1 VERSIONINFO
+FILEVERSION 3,0,0,0
+PRODUCTVERSION 3,0,0,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "080404B0"
+    BEGIN
+      VALUE "CompanyName", "XuyuanIME (local open source)"
+      VALUE "FileDescription", "许愿输入法 · 本地语音输入悬浮条"
+      VALUE "FileVersion", "3.0.0.0"
+      VALUE "InternalName", "XuyuanIME"
+      VALUE "OriginalFilename", "XuyuanIME.exe"
+      VALUE "ProductName", "许愿输入法 (XuyuanIME)"
+      VALUE "ProductVersion", "3.0.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x804, 1200
+  END
+END

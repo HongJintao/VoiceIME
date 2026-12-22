@@ -1,31 +1,20 @@
 # 路线图（Roadmap）
 
-> 欢迎在 [Issues](https://github.com/HongJintao/VoiceIME/issues) 里投票或补充需求。
+> 欢迎在 [Issues · 许愿](https://github.com/HongJintao/XuyuanIME/issues) 里投票或补充需求。
 
-## ✅ v1.1.0（已完成）
+## ✅ v3.0.0（已完成，2026-12-23）
+- 更名「许愿输入法 / XuyuanIME」，旧数据自动迁移
+- 上下文 bigram 语言模型：整句重排 + 跨句上下文 + λ 可调
+- 上屏后**智能联想**（1-9 选词，可链式）
+- 候选窗 + 语音条**外观 DIY**（字体 / 配色 / 圆角 / 间距 / 不透明度 / 预设）
+- 词库系统：用户词库 zip / md / tsv 导入导出；热梗词库在线更新（`dicts/hotwords_feed.txt`）
+- 专业接口：语音模型可换、四文件路径 / 解码方式 / beam / provider 可配；`max_cands` / `lm_lambda` / `assoc`
+- 设置中心 6 页 Tab（输入 / 外观 / 词库 / 语音 / 高级 / 关于）
+- 语音条：录音电平条、托盘「打开设置…」、`Win+H` 可选拦截
 
-- 句末自动补「。」（`auto_punct`）
-- 持续监听断句静音可配置（`endpoint_silence`）
-- 点按模式实时预览识别文字
-- 热词表 mtime+size 缓存
-- 去掉 100ms 轮询重绘
-- 修复 `--selftest` 被单实例锁拦截
-- 仓库工程化：README / 文档 / 模板 / 发布脚本
-
-## 🚧 v1.2（计划）
-
-- **句内标点**：接入 sherpa-onnx 标点模型（CT-Transformer INT8）做可选后处理
-- **按住说话模式**：按住热键说、松开上屏（`WM_HOTKEY` 之外用键盘钩子 / `GetAsyncKeyState`）
-- **托盘菜单选择录音设备**：不用手改 `input_device`
-- **悬浮条位置/尺寸微调** + 状态栏显示当前设备与热键
-- **数字规整选项**：「十五 → 15」等（可开关）
-- **发布自动化**：GitHub Actions 交叉编译 + 打包（体积原因，二进制与模型走 Release 附件）
-
-## 💡 v2.0（想法池）
-
-- 安装向导 GUI（替代逐条 PowerShell 提示）
-- 模型热切换（不同口音/体积的 sherpa-onnx 模型）
-- 中英混说与英文输入优化
-- 自定义唤醒词 / 语音指令
-- 更多界面语言（English / 繁體）
-- 可选的全局「按住任意键说话」悬浮球
+## 🧭 下一步候选
+- 句内标点（接 sherpa-onnx 标点模型）
+- 数字 / 中英混排规整
+- 分词级热词替换与更细的领域词库
+- v3 界面实机截图与体验视频
+- 更多候选窗动效（可关闭，保持低占用）

@@ -1,4 +1,4 @@
-// VoiceIME-IME.dll 入口：COM 类工厂 + 导出
+// XuyuanIME-IME.dll 入口：COM 类工厂 + 导出
 #include <windows.h>
 #include <unknwn.h>
 #include <new>
@@ -6,9 +6,9 @@
 #include "text_service.h"
 #include "guids.h"
 
-using namespace voiceime;
+using namespace xuyuan;
 
-namespace voiceime { extern HINSTANCE g_imeModule; }  // 定义在 text_service.cpp
+namespace xuyuan { extern HINSTANCE g_imeModule; }  // 定义在 text_service.cpp
 static volatile LONG g_dllRefCount = 0;
 
 class CClassFactory final : public IClassFactory {
@@ -50,7 +50,7 @@ private:
 
 BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID /*reserved*/) {
     if (reason == DLL_PROCESS_ATTACH) {
-        voiceime::g_imeModule = hInst;
+        xuyuan::g_imeModule = hInst;
         DisableThreadLibraryCalls(hInst);
     }
     return TRUE;

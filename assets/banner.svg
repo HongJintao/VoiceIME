@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="480" viewBox="0 0 1280 480" role="img" aria-label="VoiceIME — Windows 本地离线语音输入条">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="480" viewBox="0 0 1280 480" role="img" aria-label="许愿输入法 XuyuanIME — Windows 本地离线 AI 拼音 + 语音输入法">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0b1020"/>
@@ -30,14 +30,14 @@
   <rect width="1280" height="480" rx="28" fill="url(#glow2)"/>
 
   <text x="64" y="104" class="t" font-size="24" font-weight="600" fill="#8fb3ff" letter-spacing="5">WINDOWS 10/11 · 100% LOCAL · C++17</text>
-  <text x="58" y="208" class="t" font-size="104" font-weight="800" fill="#ffffff" letter-spacing="-1">VoiceIME</text>
-  <text x="64" y="262" class="t" font-size="30" font-weight="500" fill="#c7d3ea">点一下就能一直说 · 停顿自动断句上屏</text>
+  <text x="58" y="208" class="t" font-size="84" font-weight="800" fill="#ffffff" letter-spacing="-1">许愿输入法 XuyuanIME</text>
+  <text x="64" y="262" class="t" font-size="30" font-weight="500" fill="#c7d3ea">点一下就能一直说 · 上屏还会顺着你的话往下猜</text>
 
   <g class="t" font-size="20" font-weight="600">
     <rect x="64" y="296" width="176" height="44" rx="22" fill="#1d2b52" stroke="#3d5aa8"/>
     <text x="152" y="325" text-anchor="middle" fill="#dbe6ff">100% 本地离线</text>
     <rect x="252" y="296" width="252" height="44" rx="22" fill="#16323f" stroke="#2c7a6a"/>
-    <text x="378" y="325" text-anchor="middle" fill="#d6f5ee">流式识别 · 边说边出字</text>
+    <text x="378" y="325" text-anchor="middle" fill="#d6f5ee">流式识别 · 边说边出字 · 智能联想 · 外观 DIY</text>
     <rect x="516" y="296" width="286" height="44" rx="22" fill="#2a2438" stroke="#6d54a8"/>
     <text x="659" y="325" text-anchor="middle" fill="#eee4ff">双模式：点按 / 持续监听</text>
     <rect x="814" y="296" width="252" height="44" rx="22" fill="#362a1a" stroke="#9a7530"/>

@@ -1,11 +1,11 @@
-// VoiceIME 自研 TSF 文本服务实现
+// XuyuanIME 自研 TSF 文本服务实现
 #include "text_service.h"
 #include "guids.h"
 #include <oleauto.h>    // SysAllocString
 #include <algorithm>
 #include <cstdio>
 
-namespace voiceime {
+namespace xuyuan {
 
 HINSTANCE g_imeModule = nullptr;
 
@@ -118,7 +118,7 @@ static void LogLine(const char* msg) {
     DWORD n = GetTempPathW(MAX_PATH, tmp);
     if (n == 0) return;
     std::wstring path(tmp);
-    path += L"voiceime_ime.log";
+    path += L"xuyuan_ime.log";
     FILE* f = _wfopen(path.c_str(), L"a");
     if (f) { std::fprintf(f, "%s\n", msg); std::fclose(f); }
 }
@@ -263,13 +263,40 @@ static std::string W2U8(const std::wstring& w) { return WideToUtf8(w); }
 static std::wstring SettingsPath() {
     wchar_t appdata[MAX_PATH] = {0};
     GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
-    std::wstring dir = std::wstring(appdata) + L"\\VoiceIME";
+    std::wstring dir = std::wstring(appdata) + L"\\XuyuanIME";
     CreateDirectoryW(dir.c_str(), nullptr);
     return dir + L"\\settings.ini";
 }
 
 static int IniInt(const wchar_t* key, int def, const std::wstring& path) {
     return (int)GetPrivateProfileIntW(L"general", key, def, path.c_str());
+}
+
+static int IniIntSec(const wchar_t* sec, const wchar_t* key, int def, const std::wstring& path) {
+    return (int)GetPrivateProfileIntW(sec, key, def, path.c_str());
+}
+
+static std::wstring IniStrSec(const wchar_t* sec, const wchar_t* key, const wchar_t* def, const std::wstring& path) {
+    wchar_t buf[512];
+    buf[0] = 0;
+    GetPrivateProfileStringW(sec, key, def, buf, 511, path.c_str());
+    return std::wstring(buf);
+}
+
+// "RRGGBB" / "#RRGGBB" -> COLORREF（解析失败返回 def）
+static COLORREF HexColor(const std::wstring& s, COLORREF def) {
+    std::wstring t = s;
+    if (!t.empty() && t[0] == L'#') t.erase(0, 1);
+    if (t.size() != 6) return def;
+    unsigned v = 0;
+    for (wchar_t c : t) {
+        v <<= 4;
+        if (c >= L'0' && c <= L'9') v |= (unsigned)(c - L'0');
+        else if (c >= L'a' && c <= L'f') v |= (unsigned)(c - L'a' + 10);
+        else if (c >= L'A' && c <= L'F') v |= (unsigned)(c - L'A' + 10);
+        else return def;
+    }
+    return RGB((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
 }
 
 void TextService::LoadSettings() {
@@ -279,7 +306,13 @@ void TextService::LoadSettings() {
     st.abbrev = IniInt(L"abbrev", 1, path) != 0;
     st.prefix = IniInt(L"prefix", 1, path) != 0;
     st.lm = IniInt(L"lm", 1, path) != 0;      // 上下文语言模型（bigram.bin 存在时生效）
-    st.maxCands = 60;
+    st.maxCands = IniInt(L"max_cands", 60, path);
+    if (st.maxCands < 10 || st.maxCands > 60) st.maxCands = 60;
+    {
+        std::wstring lam = IniStrSec(L"general", L"lm_lambda", L"0.8", path);
+        st.lmLambda = _wtof(lam.c_str());
+        if (!(st.lmLambda >= 0.05 && st.lmLambda <= 0.99)) st.lmLambda = 0.8;
+    }
     settings_ = st;
     int ps = IniInt(L"page_size", 5, path);
     if (ps < 3 || ps > 9) ps = 5;
@@ -287,8 +320,28 @@ void TextService::LoadSettings() {
     int fs = IniInt(L"font_size", 20, path);
     if (fs < 12 || fs > 40) fs = 20;
     fontSize_ = fs;
+    assocEnabled_ = IniInt(L"assoc", 1, path) != 0;   // 智能联想（上屏后预测下一个词）
+
+    // v3.0 DIY 外观：[ui] 段（设置界面「外观」页写入；缺省值 = v2 浅色主题）
+    CandidateStyle cs;
+    cs.fontFace = IniStrSec(L"ui", L"font_face", L"Microsoft YaHei UI", path);
+    cs.idxFontFace = IniStrSec(L"ui", L"idx_font_face", L"Segoe UI", path);
+    cs.fontSize = IniIntSec(L"ui", L"font_size", fs, path);
+    cs.corner = IniIntSec(L"ui", L"corner", cs.corner, path);
+    cs.padX = IniIntSec(L"ui", L"pad_x", cs.padX, path);
+    cs.padY = IniIntSec(L"ui", L"pad_y", cs.padY, path);
+    cs.gap = IniIntSec(L"ui", L"gap", cs.gap, path);
+    cs.itemExtraH = IniIntSec(L"ui", L"item_extra_h", cs.itemExtraH, path);
+    cs.opacity = IniIntSec(L"ui", L"opacity", cs.opacity, path);
+    cs.bg = HexColor(IniStrSec(L"ui", L"bg", L"FFFFFF", path), cs.bg);
+    cs.fg = HexColor(IniStrSec(L"ui", L"fg", L"101828", path), cs.fg);
+    cs.hiBg = HexColor(IniStrSec(L"ui", L"hi_bg", L"E8F0FE", path), cs.hiBg);
+    cs.hiFg = HexColor(IniStrSec(L"ui", L"hi_fg", L"1A73E8", path), cs.hiFg);
+    cs.idxFg = HexColor(IniStrSec(L"ui", L"idx_fg", L"667085", path), cs.idxFg);
+    cs.border = HexColor(IniStrSec(L"ui", L"border", L"D0D5DD", path), cs.border);
+    fontSize_ = cs.fontSize;
     CandidateWindow::SetPageSize(pageSize_);
-    CandidateWindow::SetFontSize(fontSize_);
+    CandidateWindow::SetStyle(cs);
     if (engineLoaded_) engine_.SetSettings(settings_);
 }
 
@@ -303,6 +356,7 @@ void TextService::CheckSettings() {
     settingsStamp_ = stamp;
     LoadSettings();
     if (composing_ && !engine_.display().empty()) ShowCandidates();
+    else if (!composing_ && !assoc_.empty()) { if (assocEnabled_) ShowAssoc(); else ClearAssoc(); }
 }
 
 void TextService::EnsureEngine() {
@@ -310,8 +364,8 @@ void TextService::EnsureEngine() {
     if (engineLoaded_) return;
     wchar_t appdata[MAX_PATH] = {0};
     GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
-    std::wstring userPath = std::wstring(appdata) + L"\\VoiceIME\\user_dict.tsv";
-    CreateDirectoryW((std::wstring(appdata) + L"\\VoiceIME").c_str(), nullptr);
+    std::wstring userPath = std::wstring(appdata) + L"\\XuyuanIME\\user_dict.tsv";
+    CreateDirectoryW((std::wstring(appdata) + L"\\XuyuanIME").c_str(), nullptr);
 
     std::wstring dir = GetExeDir();
     std::wstring candidates[] = {
@@ -472,6 +526,7 @@ void TextService::CancelComposition(ITfContext* pic) {
     composing_ = false;
     page_ = 0;
     engine_.Clear();
+    assoc_.clear();
     candWnd_.Hide();
 }
 
@@ -522,12 +577,53 @@ void TextService::CommitIndex(ITfContext* pic, int idx) {
     std::wstring text = engine_.Commit(idx);  // 内部已学习 + 保存 + Clear
     composing_ = false;
     page_ = 0;
+    assoc_.clear();
     candWnd_.Hide();
     ApplyCommit(pic, text);
+    StartAssoc(pic);   // v3.0：上屏后立刻给出「下一个词」联想（可连续链式选词）
+}
+
+// ---- 智能联想（v3.0）----
+void TextService::StartAssoc(ITfContext* /*pic*/) {
+    assoc_.clear();
+    if (!assocEnabled_ || !engine_.hasBigram()) return;
+    assoc_ = engine_.Predict(9);
+    if (assoc_.empty()) return;
+    ShowAssoc();
+}
+
+void TextService::ShowAssoc() {
+    if (assoc_.empty()) return;
+    std::vector<std::wstring> items;
+    items.reserve(assoc_.size());
+    for (const auto& pr : assoc_) items.push_back(pr.text);
+    UpdateKeyboardState();
+    candWnd_.Show(items, 0, 1, false, false, CaretPoint(), GetForegroundWindow());
+}
+
+void TextService::ClearAssoc() {
+    if (assoc_.empty()) return;
+    assoc_.clear();
+    if (!composing_) candWnd_.Hide();
+}
+
+void TextService::CommitAssocIndex(ITfContext* pic, int idx) {
+    if (idx < 0 || idx >= (int)assoc_.size()) return;
+    const int wid = assoc_[(size_t)idx].wordId;
+    std::wstring text = engine_.CommitPrediction(wid);   // 学习 + 上下文推进到该词
+    if (text.empty()) { ClearAssoc(); return; }
+    ApplyInsert(pic, text);
+    assoc_ = engine_.Predict(9);                         // 继续链式联想
+    if (assoc_.empty()) candWnd_.Hide();
+    else ShowAssoc();
 }
 
 void TextService::OnCandidateClick(int index) {
-    if (!composing_ || index < 0 || index >= engine_.candidateCount()) return;
+    if (!composing_) {
+        if (!assoc_.empty()) CommitAssocIndex(ctx_, index);
+        return;
+    }
+    if (index < 0 || index >= engine_.candidateCount()) return;
     CommitIndex(ctx_, index);
 }
 
@@ -571,6 +667,9 @@ STDMETHODIMP TextService::OnTestKeyDown(ITfContext* pic, WPARAM wParam, LPARAM l
     bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
     if (ctrl || alt) return S_OK;
+    if (!composing_ && !assoc_.empty()) {
+        if ((k >= '1' && k <= '9') || k == VK_ESCAPE || k == VK_SPACE) { *pfEaten = TRUE; return S_OK; }
+    }
     if (composing_) {
         if ((k >= 'A' && k <= 'Z') || k == VK_BACK || k == VK_SPACE || k == VK_RETURN || k == VK_ESCAPE ||
             (k >= '1' && k <= '9') || k == VK_LEFT || k == VK_RIGHT || k == VK_PRIOR || k == VK_NEXT ||
@@ -604,7 +703,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPara
     if (k == VK_CONTROL || k == VK_MENU) { shiftAlone_ = false; return S_OK; }
     bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
-    if (ctrl || alt) { shiftAlone_ = false; if (composing_) CancelComposition(pic); return S_OK; }
+    if (ctrl || alt) { shiftAlone_ = false; if (composing_) CancelComposition(pic); ClearAssoc(); return S_OK; }
     if (k != VK_SHIFT) shiftAlone_ = false;
 
     if (!pic) pic = ctx_;
@@ -612,6 +711,19 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPara
 
     EnsureEngine();
     CheckSettings();
+
+    // 联想状态：1-9 / 空格 选词（选中后继续链式联想）；Esc / 退格 收起；其它键收起联想后照常处理
+    if (!composing_ && !assoc_.empty()) {
+        if (k >= '1' && k <= '9') {
+            int idx = (int)(k - '1');
+            if (idx < (int)assoc_.size()) { SetContext(pic); CommitAssocIndex(pic, idx); }
+            *pfEaten = TRUE;
+            return S_OK;
+        }
+        if (k == VK_SPACE) { SetContext(pic); CommitAssocIndex(pic, 0); *pfEaten = TRUE; return S_OK; }
+        if (k == VK_ESCAPE || k == VK_BACK) { ClearAssoc(); *pfEaten = TRUE; return S_OK; }
+        ClearAssoc();
+    }
 
     if (LOWORD(k) == VK_PACKET) {   // 触摸键盘 / SendInput 的 Unicode 字符
         wchar_t c = 0;
@@ -763,7 +875,7 @@ STDMETHODIMP TextService::GetType(GUID* guid) {
 }
 STDMETHODIMP TextService::GetDescription(BSTR* desc) {
     if (!desc) return E_INVALIDARG;
-    *desc = SysAllocString(L"VoiceIME 自研拼音输入法");
+    *desc = SysAllocString(L"许愿输入法");
     return *desc ? S_OK : E_OUTOFMEMORY;
 }
 STDMETHODIMP TextService::GetFunction(REFGUID rguid, REFIID riid, IUnknown** ppunk) {
@@ -774,7 +886,7 @@ STDMETHODIMP TextService::GetFunction(REFGUID rguid, REFIID riid, IUnknown** ppu
 }
 STDMETHODIMP TextService::GetDisplayName(BSTR* name) {
     if (!name) return E_INVALIDARG;
-    *name = SysAllocString(L"VoiceIME 触控优化拼音布局");
+    *name = SysAllocString(L"许愿输入法 · 触屏优化布局");
     return *name ? S_OK : E_OUTOFMEMORY;
 }
 STDMETHODIMP TextService::GetLayout(TKBLayoutType* pTKBLayoutType, WORD* pwPreferredLayoutId) {
@@ -824,6 +936,7 @@ void TextService::OnKeyboardChanged(bool shown, const RECT* rc) {
     }
     CandidateWindow::SetKeyboardRect(kbVisible_, kbRect_);
     if (composing_ && !engine_.display().empty()) ShowCandidates();  // 键盘弹出/收起时重排候选窗
+    else if (!composing_ && !assoc_.empty()) ShowAssoc();
 }
 
 // ---------- 触摸键盘 Unicode 字符（VK_PACKET） ----------
@@ -831,6 +944,9 @@ void TextService::OnKeyboardChanged(bool shown, const RECT* rc) {
 bool TextService::PacketEaten(wchar_t c) const {
     if (c == kTkbNextPage || c == kTkbPrevPage) return composing_;
     if (composing_) return true;   // 组合中触摸键盘发来的任何字符都先由输入法接管
+    if (!assoc_.empty()) {
+        if ((c >= '1' && c <= '9') || c == 0x1B || c == ' ') return true;
+    }
     if (!chineseMode_) return false;
     wchar_t l = (c >= 'A' && c <= 'Z') ? (wchar_t)(c - 'A' + 'a') : c;
     return (l >= 'a' && l <= 'z') || TouchPunct(c) != 0;
@@ -856,6 +972,18 @@ bool TextService::HandlePacketChar(ITfContext* pic, wchar_t c, WINBOOL* pfEaten)
     }
 
     wchar_t letter = (c >= 'A' && c <= 'Z') ? (wchar_t)(c - 'A' + 'a') : c;
+
+    if (!composing_ && !assoc_.empty()) {
+        if (c >= '1' && c <= '9') {
+            SetContext(pic);
+            CommitAssocIndex(pic, (int)(c - '1'));
+            *pfEaten = TRUE;
+            return true;
+        }
+        if (c == ' ') { SetContext(pic); CommitAssocIndex(pic, 0); *pfEaten = TRUE; return true; }
+        if (c == 0x1B || c == '\b' || c == 0x7F) { ClearAssoc(); *pfEaten = TRUE; return true; }
+        ClearAssoc();   // 其它字符：收起联想后走正常输入流程
+    }
 
     if (!composing_) {
         if (!chineseMode_) return false;
@@ -964,4 +1092,4 @@ bool TextService::HandlePacketChar(ITfContext* pic, wchar_t c, WINBOOL* pfEaten)
     return false;
 }
 
-} // namespace voiceime
+} // namespace xuyuan

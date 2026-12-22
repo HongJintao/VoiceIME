@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="380" viewBox="0 0 1280 380" role="img" aria-label="VoiceIME 架构图">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="380" viewBox="0 0 1280 380" role="img" aria-label="许愿输入法 XuyuanIME 架构图">
   <defs>
     <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#7f93b8"/>
@@ -15,7 +15,7 @@
   </defs>
   <rect width="1280" height="380" rx="24" fill="#0b1020"/>
 
-  <text x="40" y="44" class="t cap">VOICEIME 数据流 / ARCHITECTURE</text>
+  <text x="40" y="44" class="t cap">XUYUANIME · 许愿输入法 数据流 / ARCHITECTURE</text>
 
   <!-- audio lane -->
   <rect class="t box" x="30" y="70" width="180" height="92"/>
@@ -64,5 +64,5 @@
   <text x="1024" y="262" class="t sub">partial 文本实时预览</text>
   <text x="1024" y="286" class="t sub">← 识别线程回写 UI</text>
 
-  <text x="40" y="356" class="t sub">配置：config.ini（热键 / 线程数 / 上屏方式 / auto_punct / endpoint_silence / input_device） · hotwords.txt（改完即生效）</text>
+  <text x="40" y="356" class="t sub">配置：config.ini（[general] 热键/断句 · [asr] 模型/解码 · [ui] 语音条外观 · intercept_win_h） · hotwords.txt（改完即生效）</text>
 </svg>

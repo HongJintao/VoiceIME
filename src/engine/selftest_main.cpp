@@ -1,11 +1,11 @@
-// VoiceIME 引擎自检（跨平台可跑：Linux g++ 单测、Windows 实机验证）
+// 许愿输入法（XuyuanIME）引擎自检（跨平台可跑：Linux g++ 单测、Windows 实机验证）
 #include "engine.hpp"
 #include <chrono>
 #include <cstdio>
 #include <string>
 #include <vector>
 
-using namespace voiceime;
+using namespace xuyuan;
 
 static std::string U(const std::wstring& w) { return WideToUtf8(w); }
 
@@ -193,6 +193,60 @@ int main(int argc, char** argv) {
         off.lm = true;
         e.SetSettings(off);
         ExpectTop(e, "zheshiyigeceshi", "这是一个测试");
+    }
+
+    // 7.6 智能联想（v3.0）：上屏后按 bigram 预测下一个词，可链式推进
+    if (e.hasBigram()) {
+        e.Clear();
+        for (const char* p = "jintian"; *p; ++p) e.Append(*p);
+        std::wstring first = e.Commit(0);              // 今天
+        auto pred = e.Predict(9);
+        bool found = false, single = false;
+        for (auto& pr : pred) { if (pr.text == L"晚上") found = true; if (pr.text.size() < 2) single = true; }
+        std::printf("%s predict: after=%s -> %zu items, top=%s, contains 晚上=%d\n",
+                    (found && !pred.empty() && !single) ? "PASS" : "FAIL", U(first).c_str(), pred.size(),
+                    pred.empty() ? "-" : U(pred[0].text).c_str(), (int)found);
+        if (found && !pred.empty() && !single) ++g_pass; else { ++g_fail; for (auto& pr : pred) std::printf("     cand %s %.2f\n", U(pr.text).c_str(), pr.score); }
+        // 链式：上下文切到「天气」→ 预测应含「不好/不错」等
+        int tid = -1;
+        e.SetContextWord(-1);
+        for (int i = 0; i < e.wordCount(); ++i) {}
+        {
+            e.Clear(); for (const char* p = "tianqi"; *p; ++p) e.Append(*p);
+            e.Commit(0);                                // 天气（上屏即成为上下文）
+        }
+        auto pred2 = e.Predict(9);
+        bool foundTq = false;
+        for (auto& pr : pred2) if (pr.text == L"不好" || pr.text == L"不错") foundTq = true;
+        std::printf("%s predict: after=天气 -> %zu items, top=%s, has 不好/不错=%d\n", (foundTq && !pred2.empty()) ? "PASS" : "FAIL",
+                    pred2.size(), pred2.empty() ? "-" : U(pred2[0].text).c_str(), (int)foundTq);
+        if (foundTq && !pred2.empty()) { ++g_pass; tid = pred2[0].wordId; } else ++g_fail;
+        // 链式：选中联想词「不好」继续推进上下文，Predict 依然可用另一组候选
+        std::wstring got = e.CommitPrediction(tid);
+        bool chain = got == pred2[0].text && e.contextWord() == tid;
+        std::printf("%s predict chain: commit=%s ctx=%d\n", chain ? "PASS" : "FAIL", U(got).c_str(), e.contextWord());
+        if (chain) ++g_pass; else ++g_fail;
+        // 无上下文 / 关 LM 时不应联想
+        e.SetContextWord(-1);
+        bool emptyNoCtx = e.Predict(9).empty();
+        std::printf("%s predict no-context -> empty=%d\n", emptyNoCtx ? "PASS" : "FAIL", (int)emptyNoCtx);
+        if (emptyNoCtx) ++g_pass; else ++g_fail;
+        e.SetContextWord(tid);
+        EngineSettings lmOff = e.settings(); lmOff.lm = false; e.SetSettings(lmOff);
+        bool emptyLmOff = e.Predict(9).empty();
+        std::printf("%s predict lm=off -> empty=%d\n", emptyLmOff ? "PASS" : "FAIL", (int)emptyLmOff);
+        if (emptyLmOff) ++g_pass; else ++g_fail;
+        lmOff.lm = true; e.SetSettings(lmOff);
+    }
+    // 7.7 专业参数：lmLambda 可调，越界自动回落默认
+    {
+        EngineSettings st = e.settings();
+        EngineSettings lo = st; lo.lmLambda = 0.1;
+        e.SetSettings(lo);
+        bool ok = e.settings().lmLambda > 0.09 && e.settings().lmLambda < 0.11;
+        std::printf("%s settings.lmLambda=0.1 -> %.2f\n", ok ? "PASS" : "FAIL", e.settings().lmLambda);
+        if (ok) ++g_pass; else ++g_fail;
+        e.SetSettings(st);
     }
 
     // 8. 性能：重复输入 2000 字母的整句

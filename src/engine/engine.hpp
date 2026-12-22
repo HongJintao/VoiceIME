@@ -1,10 +1,10 @@
-// VoiceIME 自研拼音引擎（纯 C++17，无平台依赖，可在 Linux 单测 / Windows 交叉编译）
+// 许愿输入法（XuyuanIME）自研拼音引擎（纯 C++17，无平台依赖，可在 Linux 单测 / Windows 交叉编译）
 #pragma once
 #include <cstdint>
 #include <string>
 #include <vector>
 
-namespace voiceime {
+namespace xuyuan {
 
 struct Candidate {
     std::wstring text;          // 上屏文本
@@ -33,6 +33,14 @@ struct EngineSettings {
     bool prefix = true;       // 渐进：未打完整音节 / 只打前缀也出候选
     bool lm = true;           // 上下文语言模型（词 bigram），需已加载 bigram.bin
     int maxCands = 60;
+    double lmLambda = 0.8;    // v3.0：bigram 插值权重 P = λ·P(w|prev) + (1-λ)·P(w)（0.05~0.99）
+};
+
+// 智能联想候选（v3.0）：由已上屏上下文按 bigram 预测的「下一个词」
+struct Prediction {
+    std::wstring text;
+    int wordId = -1;
+    double score = 0;    // ln P(w | prev)
 };
 
 class ImeEngine {
@@ -68,6 +76,15 @@ public:
     // 选中第 i 个候选上屏：学习 + 保存；返回上屏文本。idx 越界返回空串。
     std::wstring Commit(int idx);
 
+    // ---- 智能联想（v3.0，需要 bigram.bin）----
+    // 根据上下文（上一句上屏的最后一个词）预测下一个词，按条件概率从高到低
+    std::vector<Prediction> Predict(int n = 9) const;
+    // 选中联想词上屏：学习 + 保存 + 把上下文推进到该词（可连续链式联想）
+    std::wstring CommitPrediction(int wordId);
+    // 直接设定/读取上下文词 id（-1 = 无上下文）
+    void SetContextWord(int wordId);
+    int contextWord() const;
+
     // 词库统计（自检/诊断）
     size_t wordCount() const;
     size_t userWordCount() const;
@@ -88,4 +105,4 @@ std::string WideToUtf8(const std::wstring& s);
 // 模糊音折叠：把拼音字母串按 mask 归并到同一规范形（对词典与输入使用同一函数）
 std::string FoldFuzzy(const std::string& letters, uint32_t mask);
 
-} // namespace voiceime
+} // namespace xuyuan

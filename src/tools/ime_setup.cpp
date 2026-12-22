@@ -1,13 +1,13 @@
-// VoiceIME-IME-Setup.exe — 注册 / 注销 TSF 文本服务（需要管理员权限）
-// 用法：VoiceIME-IME-Setup.exe register <VoiceIME-IME.dll 路径>
-//       VoiceIME-IME-Setup.exe unregister
+// XuyuanIME-IME-Setup.exe — 注册 / 注销 TSF 文本服务（需要管理员权限）
+// 用法：XuyuanIME-IME-Setup.exe register <XuyuanIME-IME.dll 路径>
+//       XuyuanIME-IME-Setup.exe unregister
 #include <windows.h>
 #include <msctf.h>
 #include <cstdio>
 #include <string>
 #include "../ime/guids.h"
 
-using namespace voiceime;
+using namespace xuyuan;
 
 static bool WriteRegString(HKEY root, const std::wstring& sub, const wchar_t* name, const std::wstring& val) {
     HKEY hk = nullptr;
@@ -102,7 +102,7 @@ static int DoUnregister() {
     return 0;
 }
 
-// 把 VoiceIME 激活为当前输入法（切换系统输入法到自研 TIP）
+// 把 XuyuanIME 激活为当前输入法（切换系统输入法到自研 TIP）
 static int DoActivate() {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     ITfInputProcessorProfiles* profiles = nullptr;
@@ -134,6 +134,6 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (argc >= 2 && _wcsicmp(argv[1], L"unregister") == 0) return DoUnregister();
     if (argc >= 2 && _wcsicmp(argv[1], L"activate") == 0) return DoActivate();
-    std::wprintf(L"VoiceIME-IME-Setup\n  用法:\n    VoiceIME-IME-Setup.exe register <VoiceIME-IME.dll 路径>\n    VoiceIME-IME-Setup.exe unregister\n    VoiceIME-IME-Setup.exe activate\n");
+    std::wprintf(L"XuyuanIME-IME-Setup\n  用法:\n    XuyuanIME-IME-Setup.exe register <XuyuanIME-IME.dll 路径>\n    XuyuanIME-IME-Setup.exe unregister\n    XuyuanIME-IME-Setup.exe activate\n");
     return 1;
 }

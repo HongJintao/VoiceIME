@@ -1,33 +1,23 @@
-# 第三方组件声明（THIRD PARTY NOTICES）
+# 第三方组件与数据来源声明 · Third-Party Notices
 
-VoiceIME 仓库内的**自研源码**（`src/`、根目录脚本）以 MIT 许可发布，见 [LICENSE](LICENSE)。
+许愿输入法（XuyuanIME）的自研源码以 MIT 协议开源。下列第三方数据、模型与运行库按其各自协议使用：
 
-## v2.0.0（自研拼音输入法 + 可选语音条）
-
-| 组件 | 用途 | 许可 | 来源 |
+| 名称 | 用途 | 协议 | 链接 |
 |---|---|---|---|
-| jieba 词典 | 现代汉语词表（构建 `dictionary.bin` 用） | MIT | https://github.com/fxsjy/jieba |
-| mozillazg/phrase_pinyin | 成语 / 短语拼音（构建词典用） | MIT | https://github.com/mozillazg/phrase-pinyin-data |
-| pypinyin | 单字拼音表（构建词典用） | MIT | https://github.com/mozillazg/python-pinyin |
-| sherpa-onnx v2.0.4 | 语音条本地语音识别推理库 | Apache-2.0 | https://github.com/k2-fsa/sherpa-onnx |
-| sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30 | 语音条中文流式模型 | 见模型发布页 | https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models |
-| ONNX Runtime | 推理运行时（随 sherpa-onnx 分发） | MIT | https://github.com/microsoft/onnxruntime |
-| 中文维基百科与维基百科语料（20231101 中文 dump） | 统计词 bigram 搭配（构建 `dict/bigram.bin` 用） | CC BY-SA 4.0 / GFDL | https://dumps.wikimedia.org/zhwiki/ |
-| LCCC（Large-scale Cleaned Chinese Conversation） | 统计词 bigram 搭配（构建 `dict/bigram.bin` 用） | Apache-2.0 | https://github.com/thu-coai/CDial-GPT |
+| sherpa-onnx（k2-fsa） | 语音条使用的流式语音识别 C API 与运行库 | Apache-2.0 | https://github.com/k2-fsa/sherpa-onnx |
+| sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30 | 默认中文流式语音识别模型（随完整包分发，本地离线运行） | Apache-2.0 | https://github.com/k2-fsa/sherpa-onnx |
+| ONNX Runtime | 语音识别推理运行库（sherpa-onnx 依赖） | MIT | https://github.com/microsoft/onnxruntime |
+| jieba 词典 | 中文词表来源之一 | MIT | https://github.com/fxsjy/jieba |
+| mozillazg/phrase_pinyin | 成语/短语拼音数据 | MIT | https://github.com/mozillazg/phrase_pinyin |
+| pypinyin | 单字拼音音表（构建期工具） | MIT | https://github.com/mozillazg/python-pinyin |
+| 中文 Wikipedia 词频/共现统计 | bigram 语言模型搭配统计粗粒度来源 | CC BY-SA 4.0 | https://zh.wikipedia.org |
+| LCCC 中文口语语料 | bigram 语言模型搭配统计粗粒度来源 | Apache-2.0 | https://github.com/thu-coai/LCCC |
+| rime-ice 雾凇拼音 | 词库运营 / 热梗 feed 思路参考（未直接复制其数据） | GPL-3.0（仅思路借鉴） | https://github.com/iDvel/rime-ice |
+| 年度流行语 / 网络用语公开榜单 | `dicts/hotwords_feed.txt` 词条人工整理与拼音校对 | 事实性词语列表 | 各平台年度榜单公开报道 |
 
-说明：
-- `dictionary.bin` 是由上述 MIT 开源词典数据离线构建的二进制词典，不包含 GPL 代码。
-- `bigram.bin` 是由中文维基（CC BY-SA 4.0）与 LCCC（Apache-2.0）语料**统计派生**的相邻词共现计数（int16 量化），不含原文文本；统计结果按 CC BY-SA 4.0 相同方式共享。
-- v2 发布包**不再包含** Nova 星语安装器（仅 v1.1.0 及更早版本包含）。
-- 语音模型文件（`encoder.int8.onnx` / `decoder.onnx` / `joiner.int8.onnx` / `tokens.txt`）来自 sherpa-onnx 官方 `asr-models` 发布附件，许可与引用要求以官方发布页为准。
+## 说明
 
-## v1.x（历史，寄宿 Nova 版本）
-
-| 组件 | 用途 | 许可 | 来源 |
-|---|---|---|---|
-| Nova 星语（nova-windows）1.0.6.2 | 拼音输入法（含本地 GPT-2 选词小模型） | GPL-3.0 | https://github.com/nova-ime/nova-windows |
-| Rime / librime | 输入法内核 | BSD-3-Clause | https://github.com/rime/librime |
-
-说明：v1.x 发布包中的 `Nova-1.0.6.2-installer.exe` 为上游原样文件，未做任何修改。
-
-若你是上述项目的作者并认为本仓库引用方式有不妥之处，请开 Issue 联系调整。
+- 许愿输入法本体（`XuyuanIME-IME.dll`、`XuyuanIME-Settings.exe`、`XuyuanIME-IME-Setup.exe` 及 `src/` 下自研代码）不包含上述第三方代码。
+- 语音条 `XuyuanIME.exe` 以动态链接方式调用 sherpa-onnx 与 ONNX Runtime；它们以 Apache-2.0 / MIT 协议随完整包分发，许可文本见其各自仓库。
+- `dicts/hotwords_feed.txt` 为社区维护的词条列表（词语 + 拼音 + 权重），不含任何受版权保护的段落文本。
+- 如你是权利人并认为某项数据使用不当，请开 Issue，我们会在 24 小时内处理。

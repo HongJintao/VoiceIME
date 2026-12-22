@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate voiceime.ico (PNG-compressed entries, 16/32/48/64) without external deps."""
+"""Generate xuyuan.ico (PNG-compressed entries, 16/32/48/64) without external deps."""
 import struct, zlib, os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -64,7 +64,7 @@ def main():
         offset += len(data)
     for _, data in pngs:
         out += data
-    path = os.path.join(HERE, 'voiceime.ico')
+    path = os.path.join(HERE, 'xuyuan.ico')
     with open(path, 'wb') as f:
         f.write(out)
     print('wrote', path, len(out), 'bytes')

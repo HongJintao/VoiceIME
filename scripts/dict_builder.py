@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""dictionary.bin 构建脚本（VoiceIME 自研拼音引擎词库）
+"""dictionary.bin 构建脚本（XuyuanIME 自研拼音引擎词库）
 
 数据来源（均为宽松开源许可，详见 THIRD_PARTY_NOTICES.md）：
   * 词频：jieba dict.txt（MIT，Sun Junyi）           data/jieba_dict.txt

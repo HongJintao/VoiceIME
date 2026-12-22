@@ -1,4 +1,4 @@
-// VoiceIME — 本地语音输入悬浮条（Win32 + sherpa-onnx 流式识别）
+// XuyuanIME — 本地语音输入悬浮条（Win32 + sherpa-onnx 流式识别）
 // 功能：
 //   - 置顶悬浮条：点按说话 / 持续监听 两种模式 + 状态显示，可拖动
 //   - 全局热键：点按说话 (默认 Ctrl+Alt+S)，持续监听开关 (默认 Ctrl+Alt+C)
@@ -39,12 +39,12 @@
 #include "sherpa-onnx/c-api/c-api.h"
 
 // ---------------------------------------------------------------- constants
-static const wchar_t* kWndClass  = L"VoiceIME_FloatingBar";
-static const wchar_t* kAppTitle  = L"VoiceIME 本地语音输入";
-static const wchar_t* kModelDirRel = L"\\models\\sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30\\";
+static const wchar_t* kWndClass  = L"XuyuanIME_FloatingBar";
+static const wchar_t* kAppTitle  = L"许愿输入法 · 语音输入";
 
 static const UINT WM_APP_UPDATE = WM_APP + 1;
 static const UINT WM_APP_SHOW   = WM_APP + 2;
+static const UINT WM_APP_WINH   = WM_APP + 3;
 static const UINT WM_TRAYICON   = WM_APP + 20;
 
 enum BarState { ST_IDLE = 0, ST_POINT = 1, ST_CONT = 2, ST_BUSY = 3 };
@@ -87,6 +87,30 @@ static bool g_clipboardMode = false;
 static bool g_appendSpace = false;
 static bool g_autoPunct = true;          // 句末无标点时自动补「。」
 static float g_endpointSilence = 0.8f;   // 持续监听：静音多少秒后自动断句
+static bool g_interceptWinH = false;     // 1 = 拦截 Win+H 打开许愿语音条
+
+// [asr] 语音模型参数（高级接口：可换模型 / 解码方式 / provider / 线程）
+static std::wstring g_modelDirRel = L"models\\sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30";
+static std::wstring g_encName = L"encoder.int8.onnx";
+static std::wstring g_decName = L"decoder.onnx";
+static std::wstring g_joiName = L"joiner.int8.onnx";
+static std::wstring g_tokName = L"tokens.txt";
+static std::wstring g_decodingMethod = L"greedy_search";
+static int   g_maxActivePaths = 4;
+static std::wstring g_provider = L"cpu";
+static float g_rule3 = 15.0f;
+
+// [ui] 语音条外观（DIY）
+static std::wstring g_barFontFace = L"Microsoft YaHei UI";
+static int    g_barFontSize = 15;
+static int    g_barRadius = 14;
+static int    g_barOpacity = 98;
+static COLORREF g_barBg = RGB(28, 29, 34);
+static COLORREF g_barFg = RGB(228, 231, 238);
+static COLORREF g_barAccent = RGB(44, 102, 222);
+
+// 录音电平（0..1，录音线程写、UI 线程读）
+static std::atomic<float> g_level{0.0f};
 
 // command / audio queues (worker <-> recorder / UI)
 static std::mutex              g_mu;
@@ -107,6 +131,44 @@ static const SherpaOnnxOnlineStream*     g_stream = nullptr;
 // drag state (UI thread only)
 static bool  g_dragging = false;
 static POINT g_dragOffset = {0, 0};
+
+// Win+H 拦截（WH_KEYBOARD_LL，仅当 config [general] intercept_win_h=1 时安装）
+static HHOOK g_kbHook = nullptr;
+static bool  g_swallowedWinH = false;
+
+static LRESULT CALLBACK LowLevelKbProc(int nCode, WPARAM wp, LPARAM lp) {
+    if (nCode == HC_ACTION && g_interceptWinH) {
+        const KBDLLHOOKSTRUCT* k = (const KBDLLHOOKSTRUCT*)lp;
+        {
+            bool winDown = (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 || (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
+            if (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN) {
+                if (k->vkCode == 'H' && winDown) {
+                    g_swallowedWinH = true;
+                    if (g_hwnd) PostMessageW(g_hwnd, WM_APP_WINH, 0, 0);
+                    return 1;   // 吃掉 Win+H，不让系统语音键入接管
+                }
+            } else if (wp == WM_KEYUP || wp == WM_SYSKEYUP) {
+                if (g_swallowedWinH && (k->vkCode == 'H' || k->vkCode == VK_LWIN || k->vkCode == VK_RWIN)) {
+                    if (k->vkCode == VK_LWIN || k->vkCode == VK_RWIN) g_swallowedWinH = false;
+                    return 1;   // 吃掉配对的 H 抬起 / Win 抬起，避免开始菜单被激活
+                }
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, nCode, wp, lp);
+}
+
+static std::wstring FindSettingsExe() {
+    std::wstring cands[3];
+    cands[0] = g_exeDir + L"\\XuyuanIME-Settings.exe";
+    cands[1] = g_exeDir + L"\\..\\XuyuanIME-Settings.exe";
+    wchar_t la[MAX_PATH] = {0};
+    GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH);
+    cands[2] = std::wstring(la) + L"\\Programs\\XuyuanIME\\XuyuanIME-Settings.exe";
+    for (const auto& c : cands)
+        if (GetFileAttributesW(c.c_str()) != INVALID_FILE_ATTRIBUTES) return c;
+    return L"";
+}
 
 // ---------------------------------------------------------------- utils
 static std::string WideToUtf8(const std::wstring& w) {
@@ -187,8 +249,48 @@ static void EnsureDefaultConfig() {
     IniWriteInt(L"general", L"auto_punct", 1);             // 1 = 句末没标点时自动补「。」；0 = 关闭
     IniWriteStr(L"general", L"endpoint_silence", L"0.8"); // 持续监听：静音多少秒后自动断句
     IniWriteInt(L"general", L"input_device", -1);        // -1 = 系统默认录音设备；启动日志会列出可用索引
+    IniWriteInt(L"general", L"intercept_win_h", 0);      // 1 = 拦截 Win+H 打开许愿语音条
+    IniWriteStr(L"asr", L"model_dir", L"models\\sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30");
+    IniWriteStr(L"asr", L"encoder", L"encoder.int8.onnx");
+    IniWriteStr(L"asr", L"decoder", L"decoder.onnx");
+    IniWriteStr(L"asr", L"joiner", L"joiner.int8.onnx");
+    IniWriteStr(L"asr", L"tokens", L"tokens.txt");
+    IniWriteStr(L"asr", L"decoding_method", L"greedy_search");
+    IniWriteInt(L"asr", L"max_active_paths", 4);
+    IniWriteStr(L"asr", L"provider", L"cpu");
+    IniWriteStr(L"asr", L"rule3_min_utterance_length", L"15.0");
+    IniWriteStr(L"ui", L"bar_font", L"Microsoft YaHei UI");
+    IniWriteInt(L"ui", L"bar_font_size", 15);
+    IniWriteInt(L"ui", L"bar_radius", 14);
+    IniWriteInt(L"ui", L"bar_opacity", 98);
+    IniWriteStr(L"ui", L"bar_bg", L"1C1D22");
+    IniWriteStr(L"ui", L"bar_fg", L"E4E7EE");
+    IniWriteStr(L"ui", L"bar_accent", L"2C66DE");
     IniWriteInt(L"window", L"x", -999999);
     IniWriteInt(L"window", L"y", -999999);
+}
+
+static COLORREF HexToColor(const std::wstring& hex, COLORREF def) {
+    std::wstring t = hex;
+    if (!t.empty() && t[0] == L'#') t.erase(0, 1);
+    TrimInPlace(t);
+    if (t.size() != 6) return def;
+    for (wchar_t c : t) {
+        bool ok = (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F');
+        if (!ok) return def;
+    }
+    unsigned int v = (unsigned int)wcstoul(t.c_str(), nullptr, 16);
+    return RGB((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
+}
+
+// model_dir 解析：相对路径 → exeDir\model_dir；绝对路径原样
+static std::wstring ModelDirFull() {
+    std::wstring d = g_modelDirRel;
+    TrimInPlace(d);
+    while (!d.empty() && (d.back() == L'\\' || d.back() == L'/')) d.pop_back();
+    bool absolute = (d.size() >= 2 && d[1] == L':') || (!d.empty() && (d[0] == L'\\' || d[0] == L'/'));
+    if (absolute) return d;
+    return g_exeDir + L"\\" + d;
 }
 
 static bool ParseHotkey(const std::wstring& spec, UINT& mods, UINT& vk) {
@@ -330,7 +432,19 @@ static void RecorderThread() {
                         int n = (int)(h.dwBytesRecorded / 2);
                         std::vector<float> f((size_t)n);
                         const short* p = (const short*)h.lpData;
-                        for (int k = 0; k < n; k++) f[(size_t)k] = (float)p[k] / 32768.0f;
+                        float sum = 0.0f;
+                        for (int k = 0; k < n; k++) {
+                            f[(size_t)k] = (float)p[k] / 32768.0f;
+                            sum += f[(size_t)k] * f[(size_t)k];
+                        }
+                        // 录音电平：RMS → 0..1（平滑），驱动语音条电平条
+                        {
+                            float rms = (n > 0) ? sqrtf(sum / (float)n) : 0.0f;
+                            float lv = std::min(1.0f, rms * 12.0f);
+                            float prev = g_level.load();
+                            g_level.store(prev * 0.55f + lv * 0.45f);
+                            if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+                        }
                         {
                             std::lock_guard<std::mutex> l(g_mu);
                             if (g_audioQ.size() < 64) g_audioQ.push_back(std::move(f));
@@ -349,6 +463,7 @@ static void RecorderThread() {
         for (int i = 0; i < NBUF; i++) waveInUnprepareHeader(hwi, &hdrs[i], sizeof(WAVEHDR));
         waveInClose(hwi);
         if (ev) CloseHandle(ev);
+        g_level.store(0.0f);
         {
             std::lock_guard<std::mutex> l(g_recMu);
             g_recActive = false;
@@ -563,11 +678,11 @@ static void FlushDecoder() {
 }
 
 static bool InitRecognizer() {
-    std::wstring dir = g_exeDir + kModelDirRel;
-    std::wstring wenc = dir + L"encoder.int8.onnx";
-    std::wstring wdec = dir + L"decoder.onnx";
-    std::wstring wjoi = dir + L"joiner.int8.onnx";
-    std::wstring wtok = dir + L"tokens.txt";
+    std::wstring dir = ModelDirFull() + L"\\";
+    std::wstring wenc = dir + g_encName;
+    std::wstring wdec = dir + g_decName;
+    std::wstring wjoi = dir + g_joiName;
+    std::wstring wtok = dir + g_tokName;
     if (GetFileAttributesW(wenc.c_str()) == INVALID_FILE_ATTRIBUTES ||
         GetFileAttributesW(wdec.c_str()) == INVALID_FILE_ATTRIBUTES ||
         GetFileAttributesW(wjoi.c_str()) == INVALID_FILE_ATTRIBUTES ||
@@ -579,6 +694,8 @@ static bool InitRecognizer() {
     std::string dec = WideToUtf8(wdec);
     std::string joi = WideToUtf8(wjoi);
     std::string tok = WideToUtf8(wtok);
+    std::string dm = WideToUtf8(g_decodingMethod);
+    std::string pv = WideToUtf8(g_provider);
 
     SherpaOnnxOnlineRecognizerConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
@@ -589,14 +706,16 @@ static bool InitRecognizer() {
     cfg.model_config.transducer.joiner = joi.c_str();
     cfg.model_config.tokens = tok.c_str();
     cfg.model_config.num_threads = g_threads;
-    cfg.model_config.provider = "cpu";
+    cfg.model_config.provider = pv.c_str();
     cfg.model_config.debug = 0;
-    cfg.decoding_method = "greedy_search";
-    cfg.max_active_paths = 4;
+    cfg.decoding_method = dm.c_str();
+    cfg.max_active_paths = g_maxActivePaths;
     cfg.enable_endpoint = 1;
     cfg.rule1_min_trailing_silence = g_endpointSilence;
     cfg.rule2_min_trailing_silence = g_endpointSilence + 0.2f;
-    cfg.rule3_min_utterance_length = 15.0f;
+    cfg.rule3_min_utterance_length = g_rule3;
+    Log(L"ASR init dir=%s decode=%s paths=%d provider=%s threads=%d rule3=%.1f",
+        dir.c_str(), g_decodingMethod.c_str(), g_maxActivePaths, g_provider.c_str(), g_threads, (double)g_rule3);
 
     g_recognizer = SherpaOnnxCreateOnlineRecognizer(&cfg);
     if (!g_recognizer) {
@@ -795,7 +914,7 @@ static void PaintBar(HWND hwnd) {
     HBITMAP bmp = CreateCompatibleBitmap(dc, w, h);
     HGDIOBJ oldBmp = SelectObject(mem, bmp);
 
-    HBRUSH bg = CreateSolidBrush(RGB(28, 29, 34));
+    HBRUSH bg = CreateSolidBrush(g_barBg);
     FillRect(mem, &rc, bg);
     DeleteObject(bg);
 
@@ -818,18 +937,38 @@ static void PaintBar(HWND hwnd) {
     }
 
     SetBkMode(mem, TRANSPARENT);
-    SetTextColor(mem, RGB(228, 231, 238));
+    SetTextColor(mem, g_barFg);
     SelectObject(mem, g_font);
     std::wstring status = GetStatusText();
-    RECT tr = {S(36), 0, S(230), h};
-    DrawTextW(mem, status.c_str(), -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_LEFT);
+    bool active = (st == ST_POINT || st == ST_CONT);
+    RECT tr = {S(36), S(0), S(230), active ? h - S(8) : h};
+    DrawTextW(mem, status.c_str(), -1, &tr,
+              DT_SINGLELINE | (active ? DT_VCENTER : DT_VCENTER) | DT_END_ELLIPSIS | DT_LEFT);
+
+    // 录音电平条（活跃时显示在状态文字下方）
+    if (active) {
+        float lv = g_level.load();
+        if (lv < 0.0f) lv = 0.0f;
+        if (lv > 1.0f) lv = 1.0f;
+        RECT lb = {S(36), S(47), S(230), S(51)};
+        HBRUSH tb = CreateSolidBrush(RGB(GetRValue(g_barBg) / 2 + 40, GetGValue(g_barBg) / 2 + 40, GetBValue(g_barBg) / 2 + 40));
+        FillRect(mem, &lb, tb);
+        DeleteObject(tb);
+        int fillW = (int)((lb.right - lb.left) * lv);
+        if (fillW > 0) {
+            RECT lf = {lb.left, lb.top, lb.left + fillW, lb.bottom};
+            HBRUSH fb = CreateSolidBrush(st == ST_POINT ? RGB(224, 83, 61) : RGB(60, 203, 127));
+            FillRect(mem, &lf, fb);
+            DeleteObject(fb);
+        }
+    }
     SetTextColor(mem, RGB(150, 156, 168));
 
     // 点按按钮
     {
         bool rec = (st == ST_POINT);
         DrawButton(mem, BtnPointRect(), rec ? L"停止并上屏" : L"点按说话",
-                   rec ? RGB(205, 64, 52) : RGB(44, 102, 222), RGB(255, 255, 255));
+                   rec ? RGB(205, 64, 52) : g_barAccent, RGB(255, 255, 255));
     }
     // 持续监听按钮
     {
@@ -862,7 +1001,7 @@ static void AddTrayIcon(HWND hwnd) {
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAYICON;
     nid.hIcon = g_icon ? g_icon : LoadIconW(nullptr, IDI_APPLICATION);
-    lstrcpynW(nid.szTip, L"VoiceIME 本地语音输入", 128);
+    lstrcpynW(nid.szTip, L"许愿输入法 · 语音输入", 128);
     Shell_NotifyIconW(NIM_ADD, &nid);
 }
 
@@ -879,9 +1018,10 @@ static void ShowTrayMenu(HWND hwnd) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     AppendMenuW(menu, MF_STRING, 1, L"显示语音条");
+    AppendMenuW(menu, MF_STRING, 10, L"打开设置…");
     AppendMenuW(menu, MF_STRING, 2, L"打开数据文件夹");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, 3, L"退出 VoiceIME");
+    AppendMenuW(menu, MF_STRING, 3, L"退出许愿输入法");
     POINT pt;
     GetCursorPos(&pt);
     SetForegroundWindow(hwnd);
@@ -902,14 +1042,33 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int dpi = GetDeviceCaps(dc, LOGPIXELSX);
             ReleaseDC(nullptr, dc);
             if (dpi > 0) g_scale = (float)dpi / 96.0f;
-            g_font = CreateFontW(-S(15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            int fsz = g_barFontSize < 8 ? 8 : (g_barFontSize > 36 ? 36 : g_barFontSize);
+            g_font = CreateFontW(-S(fsz), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                  OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                                 DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
-            g_fontBold = CreateFontW(-S(15), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                 DEFAULT_PITCH | FF_DONTCARE, g_barFontFace.c_str());
+            g_fontBold = CreateFontW(-S(fsz), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                      OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                                     DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+                                     DEFAULT_PITCH | FF_DONTCARE, g_barFontFace.c_str());
             SetTimer(hwnd, TIMER_TOPMOST, 2000, nullptr);
             AddTrayIcon(hwnd);
+            return 0;
+        }
+        case WM_APP_WINH: {
+            // Win+H 被我们拦截：复位开始菜单状态 + 显示语音条 + 切换点按说话
+            {
+                INPUT in[2];
+                memset(in, 0, sizeof(in));
+                in[0].type = INPUT_KEYBOARD;
+                in[0].ki.wVk = VK_LCONTROL;
+                in[1].type = INPUT_KEYBOARD;
+                in[1].ki.wVk = VK_LCONTROL;
+                in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+                SendInput(2, in, sizeof(INPUT));
+            }
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            Log(L"WIN+H intercepted -> TogglePoint (state=%d)", g_state.load());
+            TogglePoint();
             return 0;
         }
         case WM_TIMER:
@@ -992,6 +1151,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             } else if (id == 2) {
                 ShellExecuteW(nullptr, L"open", g_exeDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            } else if (id == 10) {
+                std::wstring setExe = FindSettingsExe();
+                if (!setExe.empty()) {
+                    ShellExecuteW(nullptr, L"open", setExe.c_str(), nullptr, g_exeDir.c_str(), SW_SHOWNORMAL);
+                } else {
+                    MessageBoxW(hwnd, L"没找到 XuyuanIME-Settings.exe。\n请确认完整包已解压（设置程序与语音条在同一安装目录）。",
+                                kAppTitle, MB_OK | MB_ICONINFORMATION);
+                }
             } else if (id == 3) {
                 DestroyWindow(hwnd);
             }
@@ -1003,6 +1170,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_DESTROY:
             RemoveTrayIcon(hwnd);
             KillTimer(hwnd, TIMER_TOPMOST);
+            if (g_kbHook) { UnhookWindowsHookEx(g_kbHook); g_kbHook = nullptr; }
             UnregisterHotKey(hwnd, HK_POINT);
             UnregisterHotKey(hwnd, HK_CONT);
             if (g_font) DeleteObject(g_font);
@@ -1015,7 +1183,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 // ---------------------------------------------------------------- self test
-// 命令行：VoiceIME.exe --selftest <wav路径>
+// 命令行：XuyuanIME.exe --selftest <wav路径>
 // 不建窗口、不录音，直接跑识别管线，把结果写到 exe 目录的 selftest_result.txt
 static int RunSelfTest(const std::wstring& wavPath) {
     std::wstring outPath = g_exeDir + L"\\selftest_result.txt";
@@ -1102,7 +1270,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     size_t slash = exePath.find_last_of(L"\\/");
     g_exeDir = (slash == std::wstring::npos) ? L"." : exePath.substr(0, slash);
     g_iniPath = g_exeDir + L"\\config.ini";
-    g_logPath = g_exeDir + L"\\voiceime.log";
+    g_logPath = g_exeDir + L"\\xuyuan.log";
     g_hotwordsPath = g_exeDir + L"\\hotwords.txt";
 
     EnsureDefaultConfig();
@@ -1124,6 +1292,40 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         if (g_endpointSilence > 5.0f) g_endpointSilence = 5.0f;
     }
     g_inputDevice = IniInt(L"general", L"input_device", -1);
+    g_interceptWinH = IniInt(L"general", L"intercept_win_h", 0) != 0;
+
+    // [asr] 语音模型参数（高级接口）
+    g_modelDirRel = IniStr(L"asr", L"model_dir", L"models\\sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30");
+    g_encName = IniStr(L"asr", L"encoder", L"encoder.int8.onnx");
+    g_decName = IniStr(L"asr", L"decoder", L"decoder.onnx");
+    g_joiName = IniStr(L"asr", L"joiner", L"joiner.int8.onnx");
+    g_tokName = IniStr(L"asr", L"tokens", L"tokens.txt");
+    g_decodingMethod = IniStr(L"asr", L"decoding_method", L"greedy_search");
+    g_maxActivePaths = IniInt(L"asr", L"max_active_paths", 4);
+    if (g_maxActivePaths < 1) g_maxActivePaths = 1;
+    if (g_maxActivePaths > 32) g_maxActivePaths = 32;
+    g_provider = IniStr(L"asr", L"provider", L"cpu");
+    {
+        std::wstring r3 = IniStr(L"asr", L"rule3_min_utterance_length", L"15.0");
+        g_rule3 = (float)_wtof(r3.c_str());
+        if (!(g_rule3 >= 5.0f)) g_rule3 = 5.0f;
+        if (g_rule3 > 60.0f) g_rule3 = 60.0f;
+    }
+
+    // [ui] 语音条外观 DIY
+    g_barFontFace = IniStr(L"ui", L"bar_font", L"Microsoft YaHei UI");
+    g_barFontSize = IniInt(L"ui", L"bar_font_size", 15);
+    if (g_barFontSize < 8) g_barFontSize = 8;
+    if (g_barFontSize > 36) g_barFontSize = 36;
+    g_barRadius = IniInt(L"ui", L"bar_radius", 14);
+    if (g_barRadius < 0) g_barRadius = 0;
+    if (g_barRadius > 30) g_barRadius = 30;
+    g_barOpacity = IniInt(L"ui", L"bar_opacity", 98);
+    if (g_barOpacity < 30) g_barOpacity = 30;
+    if (g_barOpacity > 100) g_barOpacity = 100;
+    g_barBg = HexToColor(IniStr(L"ui", L"bar_bg", L"1C1D22"), RGB(28, 29, 34));
+    g_barFg = HexToColor(IniStr(L"ui", L"bar_fg", L"E4E7EE"), RGB(228, 231, 238));
+    g_barAccent = HexToColor(IniStr(L"ui", L"bar_accent", L"2C66DE"), RGB(44, 102, 222));
 
     ParseHotkey(g_hotkeyPointStr, g_hotkeyPointMod, g_hotkeyPointVk);
     ParseHotkey(g_hotkeyContStr, g_hotkeyContMod, g_hotkeyContVk);
@@ -1132,7 +1334,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     if (selftest) return RunSelfTest(selftestWav);
 
     // 单实例（重复启动时唤起已有窗口）
-    g_singleMutex = CreateMutexW(nullptr, TRUE, L"Local\\VoiceIME_SingleInstance_v1");
+    g_singleMutex = CreateMutexW(nullptr, TRUE, L"Local\\XuyuanIME_SingleInstance_v1");
     if (g_singleMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND ex = FindWindowW(kWndClass, nullptr);
         if (ex) PostMessageW(ex, WM_APP_SHOW, 0, 0);
@@ -1141,11 +1343,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
     // 模型缺失：直接报错退出
     {
-        std::wstring dir = g_exeDir + kModelDirRel;
-        std::wstring f = dir + L"encoder.int8.onnx";
+        std::wstring dir = ModelDirFull();
+        std::wstring f = dir + L"\\" + g_encName;
         if (GetFileAttributesW(f.c_str()) == INVALID_FILE_ATTRIBUTES) {
-            std::wstring msg = L"找不到语音模型文件：\n" + dir +
-                               L"\n\n请确认 VoiceIME 文件夹完整解压/复制，models 目录不要缺。";
+            std::wstring msg = L"找不到语音模型文件：\n" + f +
+                               L"\n\n请确认 XuyuanIME 文件夹完整解压/复制（models 目录不要缺），\n"
+                               L"或在「设置 → 语音 / 高级」里核对模型目录与文件名。";
             MessageBoxW(nullptr, msg.c_str(), kAppTitle, MB_ICONERROR | MB_OK);
             return 1;
         }
@@ -1195,7 +1398,28 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         MessageBoxW(nullptr, L"创建窗口失败", kAppTitle, MB_ICONERROR);
         return 1;
     }
-    SetWindowRgn(g_hwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, (int)(14 * sc), (int)(14 * sc)), TRUE);
+    {
+        int r = (int)(g_barRadius * sc + 0.5f);
+        if (r < 0) r = 0;
+        if (r > h / 2) r = h / 2; // 防止超过高度一半
+        SetWindowRgn(g_hwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, r > 0 ? r : 1, r > 0 ? r : 1), TRUE);
+        // 不透明度 < 100 时才启用分层窗口（100 = 不透明，零额外开销）
+        if (g_barOpacity < 100) {
+            LONG_PTR ex = GetWindowLongPtrW(g_hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+            SetLayeredWindowAttributes(g_hwnd, 0, (BYTE)(g_barOpacity * 255 / 100), LWA_ALPHA);
+        }
+    }
+    // Win+H 拦截（默认关闭；config intercept_win_h=1 开启）
+    if (g_interceptWinH) {
+        g_kbHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKbProc, hInst, 0);
+        Log(L"Win+H hook installed=%d", g_kbHook ? 1 : 0);
+    }
+    Log(L"bar ui font=%s size=%d radius=%d opacity=%d bg=%02X%02X%02X fg=%02X%02X%02X accent=%02X%02X%02X",
+        g_barFontFace.c_str(), g_barFontSize, g_barRadius, g_barOpacity,
+        GetRValue(g_barBg), GetGValue(g_barBg), GetBValue(g_barBg),
+        GetRValue(g_barFg), GetGValue(g_barFg), GetBValue(g_barFg),
+        GetRValue(g_barAccent), GetGValue(g_barAccent), GetBValue(g_barAccent));
     ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
     UpdateWindow(g_hwnd);
 

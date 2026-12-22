@@ -1,10 +1,10 @@
-// VoiceIME 触摸键盘（Win10/11 触控优化布局）相关的补充定义
+// XuyuanIME 触摸键盘（Win10/11 触控优化布局）相关的补充定义
 // llvm-mingw 的 windows 头里没有 ctffunc.h，这里按 Windows SDK 原样补出所需接口。
 #pragma once
 #include <windows.h>
 #include <msctf.h>
 
-namespace voiceime {
+namespace xuyuan {
 
 // 与 SDK 的 TKBLayoutType 一致
 typedef enum TKBLayoutType {
@@ -48,7 +48,7 @@ inline const GUID IID_IFrameworkInputPane_ = {
 inline const GUID CLSID_FrameworkInputPane_ = {
     0xd5120aa3, 0x46ba, 0x44c5, {0x82, 0x2d, 0xca, 0x80, 0x92, 0xc1, 0xfc, 0x72}};
 
-} // namespace voiceime
+} // namespace xuyuan
 
 MIDL_INTERFACE("226c537b-1e76-4d9e-a760-33db29922f18")
 IFrameworkInputPaneHandler : public IUnknown
@@ -75,6 +75,6 @@ ITfFnGetPreferredTouchKeyboardLayout : public ITfFunction
 {
 public:
     virtual HRESULT STDMETHODCALLTYPE GetLayout(
-        voiceime::TKBLayoutType* pTKBLayoutType,
+        xuyuan::TKBLayoutType* pTKBLayoutType,
         WORD* pwPreferredLayoutId) = 0;
 };

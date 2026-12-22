@@ -1,34 +1,17 @@
-name: 💡 功能建议
+name: 💡 许个愿
 id: feature_request
-description: 希望 VoiceIME 增加什么能力？
-title: "[Feature] "
+description: 想要什么功能？说出来，我们尽量让你成真
+title: "[许愿] "
 body:
   - type: textarea
-    id: idea
+    id: wish
     attributes:
-      label: 你想要的功能
-      description: 它解决什么场景 / 痛点？
+      label: 你的愿望
+      description: 想要输入法做到什么？现在为什么不顺手？
     validations:
       required: true
   - type: textarea
-    id: alt
+    id: how
     attributes:
-      label: 你现在的替代办法（可选）
-  - type: dropdown
-    id: area
-    attributes:
-      label: 所属模块
-      options:
-        - 语音识别 / 悬浮条
-        - 标点 / 热词 / 文本后处理
-        - 热键 / 录音设备
-        - 安装 / 备份 / 迁移
-        - 拼音输入法（Nova）
-        - 文档 / 其它
-  - type: checkboxes
-    id: pr
-    attributes:
-      label: 参与意愿
-      options:
-        - label: 我可以帮忙测试
-        - label: 我可以提 PR 实现它
+      label: 你希望它怎么工作（可选）
+      description: 交互、界面、配置项……想到哪写到哪

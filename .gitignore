@@ -1,10 +1,10 @@
 # ---- 运行时二进制 / 模型 / 安装包（不进 Git，发布时用 release 包） ----
-VoiceIME/VoiceIME.exe
-VoiceIME/*.dll
-VoiceIME/models/
-VoiceIME/voiceime.log
-VoiceIME/selftest_result.txt
-VoiceIME/selftest/
+XuyuanIME/XuyuanIME.exe
+XuyuanIME/*.dll
+XuyuanIME/models/
+XuyuanIME/*.log
+XuyuanIME/selftest_result.txt
+XuyuanIME/selftest/
 *.log
 *.zip
 *.exe
@@ -12,11 +12,14 @@ VoiceIME/selftest/
 *.onnx
 *.ico
 *.res
+__pycache__/
+*.pyc
 
 # ---- 本地依赖 / 构建产物 ----
 third_party/
 release/
 build/
+out/
 .vs/
 *.user
 

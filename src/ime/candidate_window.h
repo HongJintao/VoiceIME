@@ -1,10 +1,26 @@
-// VoiceIME 自绘候选窗（GDI，无激活弹出窗；面向鼠标 / 触屏 / 手写笔）
+// XuyuanIME 自绘候选窗（GDI，无激活弹出窗；面向鼠标 / 触屏 / 手写笔）
 #pragma once
 #include <windows.h>
 #include <string>
 #include <vector>
 
-namespace voiceime {
+namespace xuyuan {
+
+// 候选窗外观样式（v3.0 DIY）：TextService 从 %APPDATA%\XuyuanIME\settings.ini 的 [ui] 段读取后 SetStyle
+struct CandidateStyle {
+    std::wstring fontFace = L"Microsoft YaHei UI";   // 候选词字体
+    std::wstring idxFontFace = L"Segoe UI";          // 序号 / 页码字体
+    int fontSize = 20;        // 候选字号（96dpi 基准像素，12~40）
+    int corner = 10;          // 窗口圆角
+    int padX = 14, padY = 8, gap = 20, itemExtraH = 14;
+    int opacity = 100;        // 0~100；100 = 不透明（不走分层窗口，零额外开销）
+    COLORREF bg = RGB(255, 255, 255);
+    COLORREF fg = RGB(16, 24, 40);
+    COLORREF hiBg = RGB(232, 240, 254);
+    COLORREF hiFg = RGB(26, 115, 232);       // 高亮序号 / 翻页可用箭头 / 页码强调
+    COLORREF idxFg = RGB(102, 112, 133);
+    COLORREF border = RGB(208, 213, 221);    // 边框 / 不可用箭头
+};
 
 class CandidateWindow {
 public:
@@ -29,6 +45,7 @@ public:
     static void SetWheelHandler(void (*fn)(int));   // 参数：-1=上一页，+1=下一页
     static void SetPageSize(int n);     // 每页候选数（3~9）
     static void SetFontSize(int px);    // 候选字号（96dpi 基准像素，12~40）
+    static void SetStyle(const CandidateStyle& s);   // v3.0：DIY 外观（字体/配色/圆角/间距/透明度）
     // 触摸键盘（InputPane）当前占用的屏幕矩形；visible=false 表示未弹出
     static void SetKeyboardRect(bool visible, const RECT& rc);
 
@@ -48,4 +65,4 @@ private:
     void UpdateDpi();
 };
 
-} // namespace voiceime
+} // namespace xuyuan
