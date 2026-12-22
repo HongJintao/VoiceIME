@@ -1,0 +1,72 @@
+name: v3-sync
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/v3-sync.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 1) 覆盖仓库文件为 v3.0.0
+        run: |
+          set -e
+          curl -fsSL --retry 3 -o /tmp/sync.tgz "https://aka.doubaocdn.com/s/L2r1OUZqJ7"
+          tar xzf /tmp/sync.tgz -C .
+          git rm -q --ignore-unmatch src/voiceime.cpp src/voiceime.rc src/build.sh src/make_icon.py src/ime/VoiceIME-IME.def scripts/make_release.sh
+          git rm -rq --ignore-unmatch VoiceIME
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "feat: 许愿输入法 v3.0.0 — 智能联想 / 外观 DIY / 词库系统 / 专业接口 / 设置中心 / 更名"
+          git push
+
+      - name: 2) 发布 Release v3.0.0（唯一附件 XuyuanIME-v3.0.0.zip）
+        run: |
+          set -e
+          curl -fsSL --retry 3 -o /tmp/XuyuanIME-v3.0.0.zip "https://aka.doubaocdn.com/s/U3h8H5GHg9"
+          echo "acd6ffa8c4d2045ba7db167cdecde30f  /tmp/XuyuanIME-v3.0.0.zip" | md5sum -c -
+          if gh release view v3.0.0 >/dev/null 2>&1; then
+            gh release upload v3.0.0 /tmp/XuyuanIME-v3.0.0.zip --clobber
+          else
+            gh release create v3.0.0 /tmp/XuyuanIME-v3.0.0.zip --title "许愿输入法 v3.0.0 · 许愿成真" --notes-file release-notes-v3.md
+          fi
+
+      - name: 3) 清理旧版 ime-only 附件与说明
+        continue-on-error: true
+        run: |
+          for tag in v2.1.0 v2.0.0; do
+            gh release view $tag --json assets -q '.assets[].name' | grep -i 'ime-only' | while read -r a; do
+              gh release delete-asset $tag "$a" -y || true
+            done
+          done
+          if gh release view v2.1.0 >/dev/null 2>&1; then
+            gh release view v2.1.0 --json body -q .body > /tmp/oldnotes.md || true
+            if [ -s /tmp/oldnotes.md ]; then
+              grep -vi 'ime-only' /tmp/oldnotes.md > /tmp/oldnotes2.md || true
+              gh release edit v2.1.0 --notes-file /tmp/oldnotes2.md || true
+            fi
+          fi
+
+      - name: 4) 删除本次一次性 workflow
+        continue-on-error: true
+        run: |
+          set -e
+          git pull --rebase
+          git rm -q .github/workflows/v3-sync.yml
+          git commit -m "chore: 删除一次性 v3 同步 workflow"
+          git push
+
+      - name: 5) 尝试把仓库改名为 XuyuanIME
+        continue-on-error: true
+        run: |
+          gh api -X PATCH repos/HongJintao/VoiceIME -f name=XuyuanIME && echo "RENAME_OK" || echo "RENAME_FAILED"
