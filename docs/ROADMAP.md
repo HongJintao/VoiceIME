@@ -1,6 +1,6 @@
 # 路线图（Roadmap）
 
-> 欢迎在 [Issues · 许愿](https://github.com/HongJintao/XuyuanIME/issues) 里投票或补充需求。
+> 欢迎在 [Issues · 许愿](https://github.com/HongJintao/VoiceIME/issues) 里投票或补充需求。
 
 ## ✅ v3.0.0（已完成，2026-12-23）
 - 更名「许愿输入法 / XuyuanIME」，旧数据自动迁移

@@ -25,4 +25,4 @@
 【说明】
 - 默认全程本地运行、不联网；只有你在 设置 → 词库 里点「立即更新词库」才会访问网络。
 - 未签名程序，SmartScreen 选「更多信息 → 仍要运行」。
-- 详细文档与源码：https://github.com/HongJintao/XuyuanIME
+- 详细文档与源码：https://github.com/HongJintao/VoiceIME

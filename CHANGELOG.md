@@ -39,7 +39,7 @@
 
 **🏷️ 正式更名**
 - 「VoiceIME」→「许愿输入法 / XuyuanIME」，显示名、文件名、安装目录、数据目录（`%APPDATA%\XuyuanIME`）、CLSID 保持不变以支持无缝升级（自动迁移旧版 `%APPDATA%\VoiceIME`）
-- 仓库：<https://github.com/HongJintao/XuyuanIME>
+- 仓库：<https://github.com/HongJintao/VoiceIME>
 
 ## v2.2.0 — 并入 v3.0.0 发布
 - 上下文 bigram 语言模型（整句按词搭配选词 + 跨句上下文），自检 50/50

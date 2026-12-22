@@ -13,7 +13,7 @@
 ![版本](https://img.shields.io/badge/version-v3.0.0-ff69b4)
 
 > ⭐ **如果它让你觉得「输入法还能这么玩」，点个 Star 就是对这个项目最大的加油。**
-> 下载：[Releases · v3.0.0](https://github.com/HongJintao/XuyuanIME/releases/tag/v3.0.0)（唯一附件 `XuyuanIME-v3.0.0.zip`，解压即用）
+> 下载：[Releases · v3.0.0](https://github.com/HongJintao/VoiceIME/releases/tag/v3.0.0)（唯一附件 `XuyuanIME-v3.0.0.zip`，解压即用）
 
 ---
 
@@ -79,7 +79,7 @@
 
 ## 📦 下载安装（3 步上手）
 
-到 [Releases · v3.0.0](https://github.com/HongJintao/XuyuanIME/releases/tag/v3.0.0) 下载 **`XuyuanIME-v3.0.0.zip`**（约 150 MB，含自研输入法 + 离线语音条与模型 + 安装/备份/卸载脚本 + 源码 + 热梗词库）。
+到 [Releases · v3.0.0](https://github.com/HongJintao/VoiceIME/releases/tag/v3.0.0) 下载 **`XuyuanIME-v3.0.0.zip`**（约 150 MB，含自研输入法 + 离线语音条与模型 + 安装/备份/卸载脚本 + 源码 + 热梗词库）。
 
 1. 解压 zip，双击 **`install.bat`**（弹 UAC 点「是」；会自动把旧版 VoiceIME 的数据迁移到 `%APPDATA%\XuyuanIME`）
 2. 任意输入框按 `Win+空格` 切到「**许愿输入法**」
@@ -123,7 +123,7 @@
 **导入**：支持 `.zip` / `.md` / `.txt` / `.tsv`，按「词+音」去重、权重取大合并，不动你的自学习记录。
 
 **热梗在线更新**（设置 → 词库 → 立即更新词库）
-- 默认源：`https://raw.githubusercontent.com/HongJintao/XuyuanIME/main/dicts/hotwords_feed.txt`
+- 默认源：`https://raw.githubusercontent.com/HongJintao/VoiceIME/main/dicts/hotwords_feed.txt`
 - 内容：169 条 2024–2026 网络热梗 / 年度流行语 / 常用新词（全拼 + 权重，如 `松弛感 songchigan 5.5`、`city不city citybucity 4.5`、`已老实 yilaoshi 4.0`），持续由仓库维护，**可换成任意 HTTP(S) 源**
 - 格式：每行 `词语<TAB>全拼<TAB>权重`，`#` 开头为注释
 - 合并进 `user_dict.tsv` 后，输入法下一次按键热加载生效
@@ -256,4 +256,4 @@ bash src/voiceime/build.sh
 **点个 ⭐ Star，转发给那个天天吐槽输入法不好用的朋友。**
 许愿输入法，许的是你的愿。下一版想要什么，Issue 里许愿，我们尽量让你成真。🙏
 
-[更新记录](CHANGELOG.md) · [Releases](https://github.com/HongJintao/XuyuanIME/releases) · [提 Issue / 许愿](https://github.com/HongJintao/XuyuanIME/issues)
+[更新记录](CHANGELOG.md) · [Releases](https://github.com/HongJintao/VoiceIME/releases) · [提 Issue / 许愿](https://github.com/HongJintao/VoiceIME/issues)

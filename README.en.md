@@ -10,7 +10,7 @@ Type `jintiantianqihenhao` → `今天天气很好`; commit `今天` → the can
 
 ## Download
 
-[Releases · v3.0.0](https://github.com/HongJintao/XuyuanIME/releases/tag/v3.0.0) — single asset `XuyuanIME-v3.0.0.zip` (~150 MB): self-built IME + offline voice bar + model + install / backup / uninstall scripts + source + hot-word feed.
+[Releases · v3.0.0](https://github.com/HongJintao/VoiceIME/releases/tag/v3.0.0) — single asset `XuyuanIME-v3.0.0.zip` (~150 MB): self-built IME + offline voice bar + model + install / backup / uninstall scripts + source + hot-word feed.
 
 1. Unzip, run `install.bat` (accept UAC; old VoiceIME data in `%APPDATA%\VoiceIME` is migrated to `%APPDATA%\XuyuanIME`).
 2. Press `Win+Space` in any text box and pick **许愿输入法**.

@@ -21,10 +21,10 @@
 static const wchar_t* kTitle      = L"许愿输入法 · 设置";
 static const wchar_t* kVersion    = L"3.0.0";
 static const wchar_t* kBuildDate  = L"2026-12-23";
-static const wchar_t* kRepoUrl    = L"https://github.com/HongJintao/XuyuanIME";
-static const wchar_t* kReleasesUrl = L"https://github.com/HongJintao/XuyuanIME/releases";
+static const wchar_t* kRepoUrl    = L"https://github.com/HongJintao/VoiceIME";
+static const wchar_t* kReleasesUrl = L"https://github.com/HongJintao/VoiceIME/releases";
 static const wchar_t* kDefaultFeedUrl =
-    L"https://raw.githubusercontent.com/HongJintao/XuyuanIME/main/dicts/hotwords_feed.txt";
+    L"https://raw.githubusercontent.com/HongJintao/VoiceIME/main/dicts/hotwords_feed.txt";
 
 // ---------------------------------------------------------------- ids
 enum {
@@ -1314,7 +1314,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     ShellExecuteW(hwnd, L"open", p.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                     return 0;
                 }
-            OpenUrl(hwnd, L"https://github.com/HongJintao/XuyuanIME/blob/main/CHANGELOG.md");
+            OpenUrl(hwnd, L"https://github.com/HongJintao/VoiceIME/blob/main/CHANGELOG.md");
             return 0;
         }
         }

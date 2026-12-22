@@ -25,4 +25,4 @@
 
 ## 🗣 许愿
 
-下一步做什么，Issue 里说。完整更新记录见仓库 [CHANGELOG.md](https://github.com/HongJintao/XuyuanIME/blob/main/CHANGELOG.md)。
+下一步做什么，Issue 里说。完整更新记录见仓库 [CHANGELOG.md](https://github.com/HongJintao/VoiceIME/blob/main/CHANGELOG.md)。
