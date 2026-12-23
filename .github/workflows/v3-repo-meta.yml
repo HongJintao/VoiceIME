@@ -1,0 +1,42 @@
+name: v3-repo-meta
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/v3-repo-meta.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Try update description and topics with GITHUB_TOKEN
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api -X PATCH repos/HongJintao/VoiceIME -f 'description=✨ 许愿输入法 XuyuanIME —— 全自研、纯本地离线的 Windows 拼音 + 语音输入法：C++17 手写 TSF 输入法，本地模型给拼音选词、智能联想，sherpa-onnx 流式语音识别，点一下就能一直说、停顿自动上屏。不联网 / 不登录 / 不订阅，MIT 开源。' || echo "PATCH rc=$?"
+          echo '{"names":["windows","input-method","ime","pinyin","tsf","chinese-input","speech-recognition","voice-input","offline","local-first","sherpa-onnx","onnxruntime","cpp17","win32","ai-ime","privacy"]}' | gh api -X PUT repos/HongJintao/VoiceIME/topics --input - || echo "TOPICS rc=$?"
+      - name: Remove one-shot workflow
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git rm -f .github/workflows/v3-repo-meta.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: 移除一次性仓库元数据工作流" || true
+          git push || true
+      - name: Try rename repo
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api -X PATCH repos/HongJintao/VoiceIME -f name=XuyuanIME || echo "RENAME rc=$?"
