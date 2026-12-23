@@ -17,11 +17,19 @@
   （屏幕键盘的麦克风按钮是系统私有 UI，没有公开 API 可接管；它实际触发的是系统语音键入 Win+H，所以我们拦截的是 Win+H，边界如实写明）
 - 🏷️ 全量更名「许愿输入法 / XuyuanIME」，旧版 `%APPDATA%\VoiceIME` 安装时自动迁移
 
+## 🐞 补丁 2（已包含在本附件）
+
+- 修复 `-` / `=` 不能翻页：组合状态下 `-` 上一页、`=` 下一页（与主流拼音一致，Shift 组合仍输出 `_` `+`）
+- 修复候选窗出现在宿主窗口左上角而非光标处：对 `rcCaret` 为空的宿主（Chromium / Electron，如豆包、VS Code、浏览器）回退到 `GetCaretPos`，再回退到鼠标位置
+- 修复设置中心「关于」页仓库地址一行被下方按钮遮挡
+- 说明：旧版安装脚本的 COM 注册未更新指向新 DLL 时，Windows 仍会加载旧版 DLL —— 请重新运行 `install.bat` 或 `XuyuanIME-IME-Setup.exe register <新 DLL>`，并重启所有占用输入法的已开窗口
+
 ## ✅ 验证状态（如实）
 
-- 引擎自检 `XuyuanIME-IME-Selftest.exe`：**56/56 通过**（Windows 11 x64）
+- 引擎自检 `XuyuanIME-IME-Selftest.exe`：**56/56 通过**（Windows 11 x64），含智能联想 7.6 用例（今天→晚上、天气→不好/不错、链式）
 - `XuyuanIME-IME-Setup.exe activate`：Enable / SetDefault / Activate 三步 `hr=0x00000000`
-- v3 新增的设置中心 / 外观 DIY / 联想按键交互 / Win+H 钩子的实机点测与截图：编写时测试机恰好锁屏，待补测；有结果会更新 README 与下一个版本说明
+- 实机点测：设置中心 6 页可打开；记事本内拼音候选、空格选词上屏、跨词上下文选词正常
+- 补丁 2 已重新编译并重新注册，需在新开的宿主窗口中验证
 
 ## 🗣 许愿
 

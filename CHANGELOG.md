@@ -41,6 +41,12 @@
 - 「VoiceIME」→「许愿输入法 / XuyuanIME」，显示名、文件名、安装目录、数据目录（`%APPDATA%\XuyuanIME`）、CLSID 保持不变以支持无缝升级（自动迁移旧版 `%APPDATA%\VoiceIME`）
 - 仓库：<https://github.com/HongJintao/VoiceIME>
 
+**🐞 修复（v3.0.0 补丁 2）**
+- 修复 `-` / `=` 不能翻页：组合状态下 `-` 上一页、`=` 下一页（与主流拼音一致，Shift 组合仍输出 `_` `+`）
+- 修复候选窗出现在宿主窗口左上角而非光标处：`rcCaret` 为空的宿主（Chromium/Electron，如豆包、VS Code、浏览器）会回退到 `GetCaretPos`，再回退到鼠标位置
+- 修复设置中心「关于」页仓库地址一行被下方按钮遮挡
+- 修复安装注册未覆盖旧版 COM 指向的问题：重新运行 `XuyuanIME-IME-Setup.exe register` 让 CLSID 指向新 DLL（旧版进程需重启后生效）
+
 ## v2.2.0 — 并入 v3.0.0 发布
 - 上下文 bigram 语言模型（整句按词搭配选词 + 跨句上下文），自检 50/50
 - Win10/11 触摸键盘触控优化布局、触屏加大候选、翻页按钮、键盘避让
