@@ -321,6 +321,8 @@ void TextService::LoadSettings() {
     if (fs < 12 || fs > 40) fs = 20;
     fontSize_ = fs;
     assocEnabled_ = IniInt(L"assoc", 1, path) != 0;   // 智能联想（上屏后预测下一个词）
+    chineseMode_ = IniInt(L"chinese", 1, path) != 0;  // 中/英模式（状态栏与 Shift 单击共享）
+    punctChinese_ = IniInt(L"punct_cn", 1, path) != 0; // 中文标点 / 英文标点（状态栏共享）
 
     // v3.0 DIY 外观：[ui] 段（设置界面「外观」页写入；缺省值 = v2 浅色主题）
     CandidateStyle cs;
@@ -548,12 +550,25 @@ POINT TextService::CaretPoint() const {
     GUITHREADINFO gti{};
     gti.cbSize = sizeof(gti);
     if (GetGUIThreadInfo(0, &gti) && gti.hwndActive) {
-        pt.x = gti.rcCaret.left;
-        pt.y = gti.rcCaret.bottom;
-        ClientToScreen(gti.hwndActive, &pt);
-    } else {
-        GetCursorPos(&pt);
+        // 校验 rcCaret：Chromium/Electron 类宿主（豆包、VS Code、浏览器等）不向 TSF 暴露 caret，
+        // rcCaret 全为 0。若直接采用会把候选窗钉在窗口左上角，必须走兜底。
+        const RECT rc = gti.rcCaret;
+        if (!IsRectEmpty(&rc) && (rc.left != 0 || rc.top != 0 || rc.right != 0 || rc.bottom != 0)) {
+            pt.x = rc.left;
+            pt.y = rc.bottom;
+            if (ClientToScreen(gti.hwndActive, &pt)) return pt;
+        }
+        // 兜底 1：挂到前台线程输入队列读 GetCaretPos
+        const DWORD tid = GetWindowThreadProcessId(gti.hwndActive, nullptr);
+        const DWORD cur = GetCurrentThreadId();
+        const bool attached = tid && tid != cur && AttachThreadInput(cur, tid, TRUE);
+        POINT cp{0, 0};
+        bool got = GetCaretPos(&cp) && (cp.x != 0 || cp.y != 0) && ClientToScreen(gti.hwndActive, &cp);
+        if (attached) AttachThreadInput(cur, tid, FALSE);
+        if (got) return cp;
     }
+    // 兜底 2：用鼠标位置（打字时通常就在附近，总比钉在左上角好）
+    GetCursorPos(&pt);
     return pt;
 }
 
@@ -636,15 +651,22 @@ void TextService::OnWheel(int dir) {
 }
 
 // ---------- 标点映射 ----------
-bool TextService::MapPunct(WPARAM vkey, wchar_t out[2]) const {
+bool TextService::MapPunct(WPARAM vkey, wchar_t out[2], bool advance) const {
+    if (!punctChinese_) return false;   // 英文标点模式：全部放行给宿主
     bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
     out[1] = 0;
     switch (vkey) {
-    case VK_OEM_COMMA:  out[0] = shift ? 0x3001 : 0xFF0C; return true;   // ，、
-    case VK_OEM_PERIOD: out[0] = shift ? 0x00B7 : 0x3002; return true;   // 。·
+    case VK_OEM_COMMA:  out[0] = shift ? 0x300A : 0xFF0C; return true;   // ，《
+    case VK_OEM_PERIOD: out[0] = shift ? 0x300B : 0x3002; return true;   // 。》
     case VK_OEM_1:      out[0] = shift ? 0xFF1A : 0xFF1B; return true;   // ；：
     case VK_OEM_2:      out[0] = shift ? 0xFF1F : 0x3001; return true;   // 、？
     case '1': if (shift) { out[0] = 0xFF01; return true; } return false; // ！
+    case '9': if (shift) { out[0] = 0xFF08; return true; } return false; // （  (Shift+9)
+    case '0': if (shift) { out[0] = 0xFF09; return true; } return false; // ）  (Shift+0)
+    case VK_OEM_7:      // 双引号：Shift+' → “ ” 自动配对（无 Shift 的 ' 是拼音分隔符/英文单引号，不映射）
+        if (shift) { out[0] = dqOpen_ ? 0x201D : 0x201C; if (advance) dqOpen_ = !dqOpen_; return true; }
+        return false;
+    case VK_OEM_3:      out[0] = shift ? 0xFF5E : 0x00B7; return true;   // ·～
     case VK_OEM_4:      out[0] = shift ? 0x300A : 0x300C; return true;   // 【「
     case VK_OEM_6:      out[0] = shift ? 0x300B : 0x300D; return true;   // 】」
     case VK_OEM_5:      out[0] = shift ? 0xFF5C : 0x3001; return true;   // 、｜
@@ -676,6 +698,8 @@ STDMETHODIMP TextService::OnTestKeyDown(ITfContext* pic, WPARAM wParam, LPARAM l
             k == VK_OEM_7 || k == VK_OEM_COMMA || k == VK_OEM_PERIOD) {
             *pfEaten = TRUE;
         }
+        // - / = 翻页（与主流拼音一致）；按住 Shift 时放行给宿主输出 _ +
+        if ((k == VK_OEM_MINUS || k == VK_OEM_PLUS) && !(GetKeyState(VK_SHIFT) & 0x8000)) *pfEaten = TRUE;
         wchar_t pp[2];
         if (MapPunct(k, pp)) *pfEaten = TRUE;   // 组合中按标点：提交首选 + 上屏标点
         return S_OK;
@@ -745,7 +769,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPara
             return S_OK;
         }
         wchar_t p[2];
-        if (MapPunct(k, p)) {
+        if (MapPunct(k, p, true)) {
             SetContext(pic);
             ApplyInsert(pic, std::wstring(p));
             *pfEaten = TRUE;
@@ -763,7 +787,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPara
         *pfEaten = TRUE;
         return S_OK;
     }
-    if (k == VK_OEM_7) {
+    if (k == VK_OEM_7 && !(GetKeyState(VK_SHIFT) & 0x8000)) {
         engine_.Append('\'');
         ApplyUpdate(pic);
         ShowCandidates();
@@ -816,12 +840,12 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPara
         *pfEaten = TRUE;
         return S_OK;
     }
-    if (k == VK_LEFT || k == VK_PRIOR) {
+    if (k == VK_LEFT || k == VK_PRIOR || (k == VK_OEM_MINUS && !shiftHeld)) {
         if (page_ > 0) { --page_; ShowCandidates(); }
         *pfEaten = TRUE;
         return S_OK;
     }
-    if (k == VK_RIGHT || k == VK_NEXT) {
+    if (k == VK_RIGHT || k == VK_NEXT || (k == VK_OEM_PLUS && !shiftHeld)) {
         int total = engine_.candidateCount();
         if ((page_ + 1) * pageSize_ < total) { ++page_; ShowCandidates(); }
         *pfEaten = TRUE;
@@ -830,7 +854,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPara
     // 组合中按标点：提交当前首选候选 + 上屏中文标点
     {
         wchar_t pk[2];
-        if (MapPunct(k, pk)) {
+        if (MapPunct(k, pk, true)) {
             std::wstring text;
             if (engine_.candidateCount() > 0) text = engine_.Commit(std::min(page_ * pageSize_, engine_.candidateCount() - 1));
             else text = Utf8ToWide(engine_.display());
@@ -858,6 +882,8 @@ STDMETHODIMP TextService::OnKeyUp(ITfContext* pic, WPARAM wParam, LPARAM /*lPara
             shiftAlone_ = false;
             if (!composing_) {
                 chineseMode_ = !chineseMode_;
+                // 写回 settings.ini：状态栏与所有宿主窗口的输入法实例共享同一个模式
+                WritePrivateProfileStringW(L"general", L"chinese", chineseMode_ ? L"1" : L"0", SettingsPath().c_str());
                 char buf[64];
                 std::snprintf(buf, sizeof(buf), "mode=%s", chineseMode_ ? "CN" : "EN");
                 LogLine(buf);

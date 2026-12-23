@@ -1018,6 +1018,7 @@ static void ShowTrayMenu(HWND hwnd) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     AppendMenuW(menu, MF_STRING, 1, L"显示语音条");
+    AppendMenuW(menu, MF_STRING, 11, L"显示/隐藏状态栏");
     AppendMenuW(menu, MF_STRING, 10, L"打开设置…");
     AppendMenuW(menu, MF_STRING, 2, L"打开数据文件夹");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -1028,6 +1029,263 @@ static void ShowTrayMenu(HWND hwnd) {
     TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, nullptr);
     PostMessageW(hwnd, WM_NULL, 0, 0);
     DestroyMenu(menu);
+}
+
+// ---------------------------------------------------------------- 状态栏（输入法界面）
+// 置顶小工具条：中/英、中文标点/英文标点、设置入口；左键点击切换，右键菜单，可拖动。
+// 与 TSF 输入法 DLL 通过 %APPDATA%\XuyuanIME\settings.ini 的 [general] chinese / punct_cn 共享状态。
+static const wchar_t* kStatusClass = L"XuyuanIME_StatusBar";
+static const UINT WM_SB_TICK = WM_APP + 31;
+enum { SB_M_SETTINGS = 401, SB_M_CN = 402, SB_M_PUNCT = 403, SB_M_HIDE = 404, SB_M_ABOUT = 405, SB_M_SYM = 500 };
+
+static HWND  g_sb = nullptr;
+static HFONT g_sbfont = nullptr;
+static bool  g_sbChinese = true;
+static bool  g_sbPunct = true;
+static bool  g_sbDown = false, g_sbMoved = false;
+static int   g_sbDownCell = -1;
+static POINT g_sbDragOff = {0, 0};
+static POINT g_sbDownPos = {0, 0};
+static const wchar_t* kSbSyms[] = {
+    L"，", L"。", L"？", L"！", L"、", L"；", L"：", L"“”", L"‘’", L"（）", L"《》", L"【】",
+    L"……", L"——", L"￥", L"·", L"😀", L"👍", L"❤️", L"🎉"
+};
+
+static std::wstring AppSettingsIni() {
+    wchar_t ad[MAX_PATH] = {0};
+    GetEnvironmentVariableW(L"APPDATA", ad, MAX_PATH);
+    std::wstring dir = std::wstring(ad) + L"\\XuyuanIME";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir + L"\\settings.ini";
+}
+static void SbLoadState() {
+    std::wstring p = AppSettingsIni();
+    g_sbChinese = GetPrivateProfileIntW(L"general", L"chinese", 1, p.c_str()) != 0;
+    g_sbPunct   = GetPrivateProfileIntW(L"general", L"punct_cn", 1, p.c_str()) != 0;
+}
+static void SbSaveState() {
+    std::wstring p = AppSettingsIni();
+    WritePrivateProfileStringW(L"general", L"chinese", g_sbChinese ? L"1" : L"0", p.c_str());
+    WritePrivateProfileStringW(L"general", L"punct_cn", g_sbPunct ? L"1" : L"0", p.c_str());
+}
+static void SbOpenSettings() {
+    std::wstring setExe = FindSettingsExe();
+    if (!setExe.empty()) ShellExecuteW(nullptr, L"open", setExe.c_str(), nullptr, g_exeDir.c_str(), SW_SHOWNORMAL);
+    else MessageBoxW(g_sb, L"没找到 XuyuanIME-Settings.exe。\n请确认完整包已解压（设置程序与语音条在同一安装目录）。",
+                     kAppTitle, MB_OK | MB_ICONINFORMATION);
+}
+static RECT SbCellRect(int i) {
+    int w = S(132), h = S(30);
+    int edges[4] = {0, S(46), S(92), w};
+    return RECT{edges[i], 0, edges[i + 1], h};
+}
+
+static void SbPaint(HWND hwnd) {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+    HGDIOBJ oldBmp = SelectObject(mem, bmp);
+    HBRUSH bg = CreateSolidBrush(RGB(246, 247, 249));
+    FillRect(mem, &rc, bg);
+    DeleteObject(bg);
+    HPEN sepPen = CreatePen(PS_SOLID, 1, RGB(214, 218, 224));
+    HGDIOBJ oldPen = SelectObject(mem, sepPen);
+    for (int i = 1; i < 3; ++i) {
+        int x = SbCellRect(i).left;
+        MoveToEx(mem, x, S(6), nullptr);
+        LineTo(mem, x, S(30) - S(6));
+    }
+    SelectObject(mem, oldPen);
+    DeleteObject(sepPen);
+
+    HFONT oldFont = (HFONT)SelectObject(mem, g_sbfont ? g_sbfont : GetStockObject(DEFAULT_GUI_FONT));
+    SetBkMode(mem, TRANSPARENT);
+    const wchar_t* labels[3] = { g_sbChinese ? L"中" : L"英", g_sbPunct ? L"。，" : L",.", L"设置" };
+    COLORREF cols[3] = {
+        g_sbChinese ? g_barAccent : RGB(142, 148, 160),
+        g_sbPunct ? g_barAccent : RGB(142, 148, 160),
+        RGB(31, 35, 41)
+    };
+    for (int i = 0; i < 3; ++i) {
+        RECT r = SbCellRect(i);
+        SetTextColor(mem, cols[i]);
+        DrawTextW(mem, labels[i], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, oldFont);
+    SelectObject(mem, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    EndPaint(hwnd, &ps);
+}
+
+static void SbShowMenu(HWND hwnd) {
+    SbLoadState();
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, SB_M_SETTINGS, L"设置中心…");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (g_sbChinese ? MF_CHECKED : 0), SB_M_CN, L"中文输入");
+    AppendMenuW(menu, MF_STRING | (g_sbPunct ? MF_CHECKED : 0), SB_M_PUNCT, L"中文标点（，。）");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    HMENU sym = CreatePopupMenu();
+    int nSym = (int)(sizeof(kSbSyms) / sizeof(kSbSyms[0]));
+    for (int i = 0; i < nSym; ++i) AppendMenuW(sym, MF_STRING, SB_M_SYM + i, kSbSyms[i]);
+    AppendMenuW(menu, MF_POPUP, (UINT_PTR)sym, L"符号输入");
+    AppendMenuW(menu, MF_STRING, SB_M_HIDE, L"隐藏状态栏");
+    AppendMenuW(menu, MF_STRING, SB_M_ABOUT, L"关于许愿输入法");
+    POINT pt;
+    GetCursorPos(&pt);
+    SetForegroundWindow(hwnd);
+    TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+}
+
+static LRESULT CALLBACK SbWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_PAINT:
+            SbPaint(hwnd);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        case WM_TIMER:
+            if (wp == WM_SB_TICK) {
+                bool a = g_sbChinese, b = g_sbPunct;
+                SbLoadState();
+                if (a != g_sbChinese || b != g_sbPunct) InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        case WM_LBUTTONDOWN: {
+            POINT pt{(short)LOWORD(lp), (short)HIWORD(lp)};
+            g_sbDownCell = -1;
+            for (int i = 0; i < 3; ++i) {
+                RECT r = SbCellRect(i);
+                if (PtInRect(&r, pt)) g_sbDownCell = i;
+            }
+            RECT wr;
+            GetWindowRect(hwnd, &wr);
+            POINT cur;
+            GetCursorPos(&cur);
+            g_sbDragOff.x = cur.x - wr.left;
+            g_sbDragOff.y = cur.y - wr.top;
+            g_sbDown = true;
+            g_sbMoved = false;
+            g_sbDownPos = cur;
+            SetCapture(hwnd);
+            return 0;
+        }
+        case WM_MOUSEMOVE:
+            if (g_sbDown) {
+                POINT cur;
+                GetCursorPos(&cur);
+                if (!g_sbMoved && (abs(cur.x - g_sbDownPos.x) > 4 || abs(cur.y - g_sbDownPos.y) > 4)) g_sbMoved = true;
+                if (g_sbMoved)
+                    SetWindowPos(hwnd, HWND_TOPMOST, cur.x - g_sbDragOff.x, cur.y - g_sbDragOff.y, 0, 0,
+                                 SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            return 0;
+        case WM_LBUTTONUP:
+            if (g_sbDown) {
+                g_sbDown = false;
+                ReleaseCapture();
+                if (g_sbMoved) {
+                    RECT wr;
+                    GetWindowRect(hwnd, &wr);
+                    IniWriteInt(L"statusbar", L"x", wr.left);
+                    IniWriteInt(L"statusbar", L"y", wr.top);
+                } else if (g_sbDownCell == 0) {
+                    g_sbChinese = !g_sbChinese;
+                    SbSaveState();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else if (g_sbDownCell == 1) {
+                    g_sbPunct = !g_sbPunct;
+                    SbSaveState();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else if (g_sbDownCell == 2) {
+                    SbOpenSettings();
+                }
+                g_sbDownCell = -1;
+            }
+            return 0;
+        case WM_RBUTTONUP:
+            SbShowMenu(hwnd);
+            return 0;
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            int nSym = (int)(sizeof(kSbSyms) / sizeof(kSbSyms[0]));
+            if (id == SB_M_SETTINGS) {
+                SbOpenSettings();
+            } else if (id == SB_M_CN) {
+                g_sbChinese = !g_sbChinese;
+                SbSaveState();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (id == SB_M_PUNCT) {
+                g_sbPunct = !g_sbPunct;
+                SbSaveState();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (id == SB_M_HIDE) {
+                IniWriteInt(L"statusbar", L"visible", 0);
+                ShowWindow(hwnd, SW_HIDE);
+            } else if (id == SB_M_ABOUT) {
+                MessageBoxW(hwnd,
+                            L"许愿输入法 XuyuanIME  v3.0.0\n"
+                            L"全自研 · 纯本地离线的 Windows 拼音 + 语音输入法\n\n"
+                            L"开源仓库：https://github.com/HongJintao/VoiceIME",
+                            L"关于许愿输入法", MB_OK | MB_ICONINFORMATION);
+            } else if (id >= SB_M_SYM && id < SB_M_SYM + nSym) {
+                SendUnicodeText(kSbSyms[id - SB_M_SYM]);
+            }
+            return 0;
+        }
+        case WM_DESTROY:
+            KillTimer(hwnd, WM_SB_TICK);
+            if (g_sbfont) { DeleteObject(g_sbfont); g_sbfont = nullptr; }
+            g_sb = nullptr;
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void CreateStatusBar(HINSTANCE hInst) {
+    WNDCLASSW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = SbWndProc;
+    wc.hInstance = hInst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = kStatusClass;
+    RegisterClassW(&wc);
+
+    g_sbfont = CreateFontW(-S(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                           DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    SbLoadState();
+    int w = S(132), h = S(30);
+    int x = IniInt(L"statusbar", L"x", -999999);
+    int y = IniInt(L"statusbar", L"y", -999999);
+    bool posOk = false;
+    if (x != -999999 && y != -999999) {
+        POINT c = {x + w / 2, y + h / 2};
+        posOk = MonitorFromPoint(c, MONITOR_DEFAULTTONULL) != nullptr;
+    }
+    if (!posOk) {
+        RECT wa;
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        x = wa.right - w - S(10);
+        y = wa.bottom - h - S(10);
+    }
+    g_sb = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kStatusClass, L"许愿输入法状态栏",
+                           WS_POPUP, x, y, w, h, nullptr, nullptr, hInst, nullptr);
+    if (!g_sb) return;
+    int r = S(8);
+    SetWindowRgn(g_sb, CreateRoundRectRgn(0, 0, w + 1, h + 1, r, r), TRUE);
+    SetTimer(g_sb, WM_SB_TICK, 400, nullptr);
+    if (IniInt(L"statusbar", L"visible", 1)) ShowWindow(g_sb, SW_SHOWNOACTIVATE);
+    Log(L"statusbar created visible=%d cn=%d punct=%d", IniInt(L"statusbar", L"visible", 1), (int)g_sbChinese, (int)g_sbPunct);
 }
 
 // ---------------------------------------------------------------- window proc
@@ -1151,6 +1409,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             } else if (id == 2) {
                 ShellExecuteW(nullptr, L"open", g_exeDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            } else if (id == 11) {
+                if (g_sb) {
+                    bool vis = IsWindowVisible(g_sb) != FALSE;
+                    IniWriteInt(L"statusbar", L"visible", vis ? 0 : 1);
+                    if (vis) ShowWindow(g_sb, SW_HIDE);
+                    else { SbLoadState(); ShowWindow(g_sb, SW_SHOWNOACTIVATE); InvalidateRect(g_sb, nullptr, FALSE); }
+                }
             } else if (id == 10) {
                 std::wstring setExe = FindSettingsExe();
                 if (!setExe.empty()) {
@@ -1168,6 +1433,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ShowWindow(hwnd, SW_HIDE);
             return 0;
         case WM_DESTROY:
+            if (g_sb) DestroyWindow(g_sb);
             RemoveTrayIcon(hwnd);
             KillTimer(hwnd, TIMER_TOPMOST);
             if (g_kbHook) { UnhookWindowsHookEx(g_kbHook); g_kbHook = nullptr; }
@@ -1422,6 +1688,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         GetRValue(g_barAccent), GetGValue(g_barAccent), GetBValue(g_barAccent));
     ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
     UpdateWindow(g_hwnd);
+    CreateStatusBar(hInst);
 
     // 热键
     bool hkP = false, hkC = false;

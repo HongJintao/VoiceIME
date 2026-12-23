@@ -80,6 +80,7 @@ private:
     LONG ref_ = 1;
     bool activated_ = false;
     bool chineseMode_ = true;
+    bool punctChinese_ = true;   // 中文标点（false = 英文标点）
     bool shiftDown_ = false, shiftAlone_ = false;
     bool composing_ = false;
     int page_ = 0;
@@ -120,7 +121,8 @@ private:
     void CancelComposition(ITfContext* pic);
     void CommitIndex(ITfContext* pic, int idx);
     void ShowCandidates();
-    bool MapPunct(WPARAM vkey, wchar_t out[2]) const;
+    bool MapPunct(WPARAM vkey, wchar_t out[2], bool advance = false) const;
+    mutable bool dqOpen_ = false;   // 双引号配对状态（“ / ”）
 
     // ---- 智能联想（v3.0：上屏后按 bigram 预测下一个词，可链式选词）----
     bool assocEnabled_ = true;

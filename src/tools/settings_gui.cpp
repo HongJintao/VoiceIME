@@ -12,6 +12,8 @@
 #include <urlmon.h>
 
 #include <string>
+#include <cstdarg>
+#include <cstdio>
 #include <vector>
 #include <map>
 #include <algorithm>
@@ -260,8 +262,13 @@ static HWND g_chk[9] = {0};
 static HWND g_abbrev = nullptr, g_prefix = nullptr, g_lm = nullptr, g_assoc = nullptr, g_pageSize = nullptr;
 static HWND g_status = nullptr, g_wbInfo = nullptr, g_wbStatus = nullptr;
 
+// 高 DPI：所有逻辑像素经 Sc() 换算为物理像素，避免系统位图拉伸导致发虚
+static int g_dpi = 96;
+static HWND g_bigLabel = nullptr;
+static inline int Sc(int v) { return MulDiv(v, g_dpi, 96); }
+
 static HWND Make(const wchar_t* cls, const std::wstring& text, DWORD style, int x, int y, int w, int h, int id, int page) {
-    HWND c = CreateWindowExW(0, cls, text.c_str(), WS_CHILD | WS_VISIBLE | style, x, y, w, h, g_hwnd,
+    HWND c = CreateWindowExW(0, cls, text.c_str(), WS_CHILD | WS_VISIBLE | style, Sc(x), Sc(y), Sc(w), Sc(h), g_hwnd,
                              (HMENU)(intptr_t)id, GetModuleHandleW(nullptr), nullptr);
     if (g_fontUI) SendMessageW(c, WM_SETFONT, (WPARAM)g_fontUI, TRUE);
     if (page >= 0 && page < kPageCount) g_pageCtl[page].push_back(c);
@@ -884,20 +891,22 @@ static void BuildPages() {
     // ===== 页 5：关于 =====
     {
         HWND big = Make(L"STATIC", L"许愿输入法  XuyuanIME", 0, 34, 52, 500, 34, -1, 5);
+        g_bigLabel = big;
         if (g_fontBig) SendMessageW(big, WM_SETFONT, (WPARAM)g_fontBig, TRUE);
     }
     std::wstring info;
     info = L"版本：v" + std::wstring(kVersion) + L"（" + kBuildDate + L"）\r\n"
-           L"定位：全自研、纯本地离线的 Windows 拼音 + 语音输入法（TSF 文本服务 + 自研引擎 + sherpa-onnx 语音）\r\n"
+           L"定位：全自研 · 纯本地离线的 Windows 拼音 + 语音输入法\r\n"
+           L"引擎：TSF 文本服务 + 自研拼音引擎 + sherpa-onnx 离线语音\r\n"
            L"协议：MIT License（第三方组件与数据来源见 THIRD_PARTY_NOTICES.md）\r\n"
            L"仓库：" + std::wstring(kRepoUrl) + L"\r\n"
-           L"致谢：Rime / rime-ice（词库与皮肤思路）、sherpa-onnx（离线语音识别）、Nova 星语（本地语言模型重排序思路）";
-    Make(L"STATIC", info, SS_LEFT, 34, 96, 630, 92, IDC_AB_INFO, 5);
-    Btn(L"打开 GitHub 仓库", IDC_AB_REPO, 34, 196, 150, 30, 5);
-    Btn(L"查看 Releases / 更新", IDC_AB_RELEASES, 194, 196, 170, 30, 5);
-    Btn(L"打开 CHANGELOG.md", IDC_AB_CHANGELOG, 374, 196, 160, 30, 5);
-    Lbl(L"更新记录（CHANGELOG）", 34, 238, 300, 22, 5);
-    HWND logBox = Make(L"EDIT", L"", WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, 34, 264, 630, 240, IDC_AB_LOG, 5);
+           L"致谢：Rime / rime-ice、sherpa-onnx、Nova 星语";
+    Make(L"STATIC", info, SS_LEFT, 34, 96, 630, 140, IDC_AB_INFO, 5);
+    Btn(L"打开 GitHub 仓库", IDC_AB_REPO, 34, 244, 150, 30, 5);
+    Btn(L"查看 Releases / 更新", IDC_AB_RELEASES, 194, 244, 170, 30, 5);
+    Btn(L"打开 CHANGELOG.md", IDC_AB_CHANGELOG, 374, 244, 160, 30, 5);
+    Lbl(L"更新记录（CHANGELOG）", 34, 284, 300, 22, 5);
+    HWND logBox = Make(L"EDIT", L"", WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, 34, 310, 630, 208, IDC_AB_LOG, 5);
     // 读 CHANGELOG.md（exe 同目录、上级目录或 appdata）；读不到就用内置摘要
     std::wstring cl;
     const std::wstring clCands[3] = { ExeDir() + L"\\CHANGELOG.md", ExeDir() + L"\\..\\CHANGELOG.md", AppDir() + L"\\CHANGELOG.md" };
@@ -929,13 +938,13 @@ static void BuildPages() {
     }
     if (clNl.size() > 30000) clNl.resize(30000);
     SetText(logBox, clNl);
-    Lbl(L"© 2026 XuyuanIME contributors · 用代码许愿，祝你打出的每句话都顺心。", 34, 512, 620, 22, 5);
+    Lbl(L"© 2026 XuyuanIME contributors · 用代码许愿，祝你打出的每句话都顺心。", 34, 526, 620, 22, 5);
 
     // ===== 底部（所有页共用）=====
     Btn(L"保存并立即生效", IDC_SAVE, 24, 562, 170, 34, -1);
     Btn(L"关闭", IDC_CLOSE, 596, 562, 80, 34, -1);
     g_status = Make(L"STATIC", L"", SS_LEFT, 206, 562, 380, 36, IDC_STATUS, -1);
-    SetText(g_status, L"配置保存在 " + IniPath());
+    SetText(g_status, L"配置保存在 %APPDATA%\\XuyuanIME\\settings.ini");
 }
 
 static void ShowPage(int idx) {
@@ -1172,18 +1181,68 @@ static void DoExport(HWND hwnd) {
     }
 }
 
+static void CreateUiFonts() {
+    if (g_fontUI) { DeleteObject(g_fontUI); g_fontUI = nullptr; }
+    if (g_fontBig) { DeleteObject(g_fontBig); g_fontBig = nullptr; }
+    g_fontUI = CreateFontW(-Sc(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                           L"Microsoft YaHei UI");
+    g_fontBig = CreateFontW(-Sc(24), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                            L"Microsoft YaHei UI");
+}
+
+struct DpiRescaleCtx { int oldDpi, newDpi; };
+static BOOL CALLBACK RescaleChildProc(HWND c, LPARAM lp) {
+    auto* ctx = (DpiRescaleCtx*)lp;
+    RECT r{};
+    GetWindowRect(c, &r);
+    HWND parent = GetParent(c);
+    if (parent) MapWindowPoints(nullptr, parent, (POINT*)&r, 2);
+    SetWindowPos(c, nullptr, MulDiv(r.left, ctx->newDpi, ctx->oldDpi), MulDiv(r.top, ctx->newDpi, ctx->oldDpi),
+                 MulDiv(r.right - r.left, ctx->newDpi, ctx->oldDpi), MulDiv(r.bottom - r.top, ctx->newDpi, ctx->oldDpi),
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    return TRUE;
+}
+static BOOL CALLBACK ApplyUiFontProc(HWND c, LPARAM) {
+    if (g_fontUI) SendMessageW(c, WM_SETFONT, (WPARAM)g_fontUI, TRUE);
+    return TRUE;
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case WM_DPICHANGED: {
+        // 窗口被拖到不同缩放比例的显示器：按比例重排所有子控件并重建字体，保持清晰
+        int nd = HIWORD(wp);
+        if (nd >= 96 && nd != g_dpi) {
+            DpiRescaleCtx ctx{g_dpi, nd};
+            EnumChildWindows(hwnd, RescaleChildProc, (LPARAM)&ctx);
+            g_dpi = nd;
+            CreateUiFonts();
+            EnumChildWindows(hwnd, ApplyUiFontProc, 0);
+            if (g_bigLabel && g_fontBig) SendMessageW(g_bigLabel, WM_SETFONT, (WPARAM)g_fontBig, TRUE);
+        }
+        const RECT* sr = (const RECT*)lp;
+        if (sr) SetWindowPos(hwnd, nullptr, sr->left, sr->top, sr->right - sr->left, sr->bottom - sr->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
     case WM_CREATE: {
         g_hwnd = hwnd;
-        g_fontUI = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                               OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-                               L"Microsoft YaHei UI");
-        g_fontBig = CreateFontW(-24, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-                                L"Microsoft YaHei UI");
+        {
+            typedef UINT (WINAPI *PFN_GetDpiForWindow)(HWND);
+            auto pG = (PFN_GetDpiForWindow)(void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
+            UINT d = pG ? pG(hwnd) : 0;
+            if (d < 96) {
+                HDC dc = GetDC(nullptr);
+                d = (UINT)(dc ? GetDeviceCaps(dc, LOGPIXELSX) : 96);
+                if (dc) ReleaseDC(nullptr, dc);
+            }
+            if (d >= 96) g_dpi = (int)d;
+        }
+        CreateUiFonts();
         g_tab = CreateWindowExW(0, WC_TABCONTROLW, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-                                12, 12, 676, 540, hwnd, (HMENU)(intptr_t)IDC_TAB, GetModuleHandleW(nullptr), nullptr);
+                                Sc(12), Sc(12), Sc(676), Sc(540), hwnd, (HMENU)(intptr_t)IDC_TAB, GetModuleHandleW(nullptr), nullptr);
         SendMessageW(g_tab, WM_SETFONT, (WPARAM)g_fontUI, TRUE);
         for (int i = 0; i < kPageCount; ++i) {
             TCITEMW ti{};
@@ -1196,6 +1255,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ShowPage(0);
         SendMessageW(g_tab, TCM_SETCURSEL, 0, 0);
         SetFocus(g_tab);
+        {
+            // 按窗口实际 DPI 调整外框：客户区 700x610（逻辑像素）
+            RECT rc{0, 0, Sc(700), Sc(610)};
+            AdjustWindowRect(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
+            SetWindowPos(hwnd, nullptr, 0, 0, rc.right - rc.left, rc.bottom - rc.top,
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
         return 0;
     }
     case WM_NOTIFY: {
@@ -1326,6 +1392,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         if (g_fontUI) DeleteObject(g_fontUI);
         if (g_fontBig) DeleteObject(g_fontBig);
+        g_fontUI = g_fontBig = nullptr;
         PostQuitMessage(0);
         return 0;
     }
@@ -1333,6 +1400,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nShow) {
+    // 高 DPI：Per-Monitor V2（Win10 1703+）；旧系统退回系统级 DPI 感知。
+    // 真实 DPI 在窗口创建后（WM_CREATE 里 GetDpiForWindow）再取：无清单进程里 GetDeviceCaps 会受 DPI 虚拟化影响。
+    {
+        typedef BOOL (WINAPI *PFN_SetCtx)(HANDLE);
+        PFN_SetCtx pSetCtx = (PFN_SetCtx)(void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext");
+        if (!(pSetCtx && pSetCtx((HANDLE)(intptr_t)-4))) SetProcessDPIAware();
+    }
     INITCOMMONCONTROLSEX icc{};
     icc.dwSize = sizeof(icc);
     icc.dwICC = ICC_TAB_CLASSES | ICC_STANDARD_CLASSES;
@@ -1347,10 +1421,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nShow) {
     wc.lpszClassName = L"XuyuanIMESettingsWindow";
     RegisterClassExW(&wc);
 
-    RECT rc{0, 0, 700, 610};
-    AdjustWindowRect(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
+    // 初始尺寸先给逻辑值，WM_CREATE 里拿到真实 DPI 后再精确调整外框
     HWND hwnd = CreateWindowExW(0, wc.lpszClassName, kTitle, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                                CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
+                                CW_USEDEFAULT, CW_USEDEFAULT, 700, 610,
                                 nullptr, nullptr, hInst, nullptr);
     ShowWindow(hwnd, nShow ? nShow : SW_SHOWNORMAL);
     UpdateWindow(hwnd);
